@@ -36,6 +36,8 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
     }
 
     private const double Grab = 9;
+    /// <summary>Anchor target radius (px); smaller than a handle so it does not steal moves from the picture.</summary>
+    private const double AnchorGrab = 7;
     /// <summary>The overlay extends this far beyond the frame so handles and the rotate zone work at the frame edges.</summary>
     internal const double Pad = 30;
     private readonly EditorSession _session;
@@ -44,7 +46,64 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
     private long _frame;
     private Drag? _drag;
 
-    private enum Kind { Move, Scale, Rotate, Mask, StretchX, StretchY, Pin }
+    private enum Kind { Move, Scale, Rotate, Mask, StretchX, StretchY, Pin, Anchor, Crop }
+
+    // ---- Crop mode: the side and corner handles edit the clip's Crop effect instead of stretching/scaling. ----
+    private bool _crop;
+    /// <summary>Crop edges as bit flags.</summary>
+    private const int CropLeft = 1, CropRight = 2, CropTop = 4, CropBottom = 8;
+    public event Action? CropModeChanged;
+
+    /// <summary>While on, the handles crop the selected clip (its first Crop effect, added on the first drag).</summary>
+    public bool CropMode
+    {
+        get => _crop;
+        set { if (_crop == value) return; _crop = value; InvalidateVisual(); CropModeChanged?.Invoke(); }
+    }
+
+    /// <summary>
+    /// Crop handles are exact only when no geometry-changing effect (Corner Pin, Drop Shadow) runs before the crop in the
+    /// stack; otherwise the reason is returned and crop mode is not offered for that clip.
+    /// </summary>
+    internal string? CropUnavailableReason(Clip clip)
+    {
+        var cropIndex = clip.Effects.FindIndex(e => e.Type == "crop");
+        var limit = cropIndex < 0 ? clip.Effects.Count : cropIndex;
+        return clip.Effects.Take(limit).FirstOrDefault(e => e.Enabled && e.Type is "corner_pin" or "drop_shadow") is { } geo
+            ? $"Crop handles are not available on this clip: {EffectCatalog.Find(geo.Type)!.Label} runs before Crop and changes the picture's shape. Edit Crop in Effect Controls."
+            : null;
+    }
+
+    /// <summary>Crop rectangle in picture pixels (left, top, right, bottom) from the clip's first Crop effect.</summary>
+    private static Rect CropRect(Clip clip, long rel, Size fit)
+    {
+        var fx = clip.Effects.FirstOrDefault(e => e.Type == "crop" && e.Enabled);
+        double V(string n) => fx is null ? 0 : EffectCatalog.Value(fx, n, rel) / 100;
+        return new Rect(new Point(V("left") * fit.Width, V("top") * fit.Height), new Point((1 - V("right")) * fit.Width, (1 - V("bottom")) * fit.Height));
+    }
+
+    /// <summary>Crop handles in view coordinates with their edge flags: 4 corners, then 4 side midpoints.</summary>
+    private static (Point At, int Edges)[] CropHandles(Rect r, Matrix m) =>
+    [
+        (r.TopLeft.Transform(m), CropLeft | CropTop), (r.TopRight.Transform(m), CropRight | CropTop),
+        (r.BottomRight.Transform(m), CropRight | CropBottom), (r.BottomLeft.Transform(m), CropLeft | CropBottom),
+        (new Point(r.Center.X, r.Top).Transform(m), CropTop), (new Point(r.Right, r.Center.Y).Transform(m), CropRight),
+        (new Point(r.Center.X, r.Bottom).Transform(m), CropBottom), (new Point(r.Left, r.Center.Y).Transform(m), CropLeft),
+    ];
+
+    /// <summary>
+    /// New crop percentages when the given edges are dragged to picture point q. Each edge follows the pointer; it stops
+    /// 1 % short of the opposite edge so the picture never disappears.
+    /// </summary>
+    internal static (double Left, double Right, double Top, double Bottom) CropFor(int edges, Point q, Size fit, (double Left, double Right, double Top, double Bottom) current)
+    {
+        var (l, r, t, b) = current;
+        if ((edges & CropLeft) != 0) l = Math.Clamp(q.X / fit.Width * 100, 0, 99 - r);
+        if ((edges & CropRight) != 0) r = Math.Clamp((fit.Width - q.X) / fit.Width * 100, 0, 99 - l);
+        if ((edges & CropTop) != 0) t = Math.Clamp(q.Y / fit.Height * 100, 0, 99 - b);
+        if ((edges & CropBottom) != 0) b = Math.Clamp((fit.Height - q.Y) / fit.Height * 100, 0, 99 - t);
+        return (Math.Round(l, 2), Math.Round(r, 2), Math.Round(t, 2), Math.Round(b, 2));
+    }
     private const double SnapPx = 8;
     private double? _guideX, _guideY; // sequence-pixel lines shown while a move snaps
 
@@ -254,11 +313,32 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         ctx.DrawLine(new Pen(accent, 1), new Point((c[0].X + c[1].X) / 2, (c[0].Y + c[1].Y) / 2), rot);
         ctx.DrawEllipse(Ui.B(Ui.Panel), new Pen(accent, 1.5), rot, 5, 5);
 
-        foreach (var p in c) ctx.DrawRectangle(Brushes.White, new Pen(accent, 1.2), new Rect(p.X - 4.5, p.Y - 4.5, 9, 9));
-        foreach (var p in Sides(c)) ctx.DrawRectangle(Ui.B(Ui.Accent), new Pen(Brushes.White, 1), new Rect(p.X - 3.5, p.Y - 3.5, 7, 7));
+        if (_crop && CropUnavailableReason(clip) is null)
+        {
+            // Crop mode: the visible (cropped) area with its own handles.
+            var cr = CropRect(clip, rel, fit);
+            var cg = new StreamGeometry();
+            var cc = new[] { cr.TopLeft.Transform(m), cr.TopRight.Transform(m), cr.BottomRight.Transform(m), cr.BottomLeft.Transform(m) };
+            using (var g = cg.Open()) { g.BeginFigure(cc[0], false); g.LineTo(cc[1]); g.LineTo(cc[2]); g.LineTo(cc[3]); g.EndFigure(true); }
+            var cropPen = new Pen(new SolidColorBrush(Color.FromRgb(0x43, 0xB9, 0x8B)), 1.6);
+            ctx.DrawGeometry(null, cropPen, cg);
+            foreach (var (h, _) in CropHandles(cr, m)) ctx.DrawRectangle(Brushes.White, cropPen, new Rect(h.X - 4.5, h.Y - 4.5, 9, 9));
+            var label = new FormattedText("Crop · drag the green handles", System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold), 11, Brushes.White);
+            var at = new Point(Math.Min(cc[0].X, cc[3].X) + 2, Math.Min(cc[0].Y, cc[1].Y) - 22);
+            ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(0xD8, 0x2E, 0x8F, 0x6B)), null, new Rect(at.X - 4, at.Y - 2, label.Width + 8, label.Height + 4), 3, 3);
+            ctx.DrawText(label, at);
+        }
+        else
+        {
+            foreach (var p in c) ctx.DrawRectangle(Brushes.White, new Pen(accent, 1.2), new Rect(p.X - 4.5, p.Y - 4.5, 9, 9));
+            foreach (var p in Sides(c)) ctx.DrawRectangle(Ui.B(Ui.Accent), new Pen(Brushes.White, 1), new Rect(p.X - 3.5, p.Y - 3.5, 7, 7));
+        }
+        // Anchor point: a circled cross; Ctrl + drag moves the pivot without moving the picture.
         var anchor = new Point(clip.Transform.AnchorX.At(rel) / 100 * fit.Width, clip.Transform.AnchorY.At(rel) / 100 * fit.Height).Transform(m);
-        ctx.DrawLine(new Pen(accent, 1), anchor - new Point(6, 0), anchor + new Point(6, 0));
-        ctx.DrawLine(new Pen(accent, 1), anchor - new Point(0, 6), anchor + new Point(0, 6));
+        var anchorPen = new Pen(_drag is { Kind: Kind.Anchor } ? Brushes.White : accent, 1.4);
+        ctx.DrawEllipse(null, anchorPen, anchor, 5, 5);
+        ctx.DrawLine(anchorPen, anchor - new Point(9, 0), anchor + new Point(9, 0));
+        ctx.DrawLine(anchorPen, anchor - new Point(0, 9), anchor + new Point(0, 9));
 
         if (_distort)
         {
@@ -343,13 +423,18 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         }
         if (mask is not null)
             _drag = new Drag(Kind.Mask, p, gesture, EffectCatalog.MaskValue(mask, "centerX", rel), EffectCatalog.MaskValue(mask, "centerY", rel), mask.Id);
+        // Ctrl + drag on the anchor moves the pivot (a plain drag at the centre still moves the clip, as before).
+        else if (!_distort && e.KeyModifiers.HasFlag(KeyModifiers.Control) && Dist(new Point(t.AnchorX.At(rel) / 100 * fit.Width, t.AnchorY.At(rel) / 100 * fit.Height).Transform(m), p) <= AnchorGrab)
+            _drag = new Drag(Kind.Anchor, p, gesture, t.AnchorX.At(rel), t.AnchorY.At(rel), M0: m, C: t.PositionX.At(rel), D: t.PositionY.At(rel));
+        else if (_crop && !_distort && CropUnavailableReason(clip) is null && CropHandles(CropRect(clip, rel, fit), m) is var ch && Array.FindIndex(ch, k => Dist(k.At, p) <= Grab) is var ci and >= 0)
+            _drag = new Drag(Kind.Crop, p, gesture, 0, 0, M0: m, Side: ch[ci].Edges);
         else if ((_distort || e.KeyModifiers.HasFlag(KeyModifiers.Control)) && PinHandles(clip, rel, fit, m) is var pins && Array.FindIndex(pins, k => Dist(k, p) <= Grab + 3) is var corner and >= 0)
             _drag = new Drag(Kind.Pin, p, gesture, corner, 0);
         else if (Dist(RotateHandle(c), p) <= Grab + 2 || InRotateZone(c, m, fit, p))
             _drag = new Drag(Kind.Rotate, p, gesture, t.Rotation.At(rel), 0);
-        else if (c.Any(k => Dist(k, p) <= Grab))
+        else if (!_crop && c.Any(k => Dist(k, p) <= Grab))
             _drag = new Drag(Kind.Scale, p, gesture, t.Scale.At(rel), 0);
-        else if (Sides(c) is var sides && Array.FindIndex(sides, k => Dist(k, p) <= Grab) is var side and >= 0)
+        else if (!_crop && Sides(c) is var sides && Array.FindIndex(sides, k => Dist(k, p) <= Grab) is var side and >= 0)
             _drag = new Drag(side % 2 == 1 ? Kind.StretchX : Kind.StretchY, p, gesture, side % 2 == 1 ? t.ScaleWidth.At(rel) : t.ScaleHeight.At(rel), t.Scale.At(rel),
                 M0: m, C: t.PositionX.At(rel), D: t.PositionY.At(rel), Side: side);
         else if (Inside(m, fit, p))
@@ -366,7 +451,7 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         if (_pen) { _penHover = p; InvalidateVisual(); return; }
         if (_drag is not { } d)
         {
-            Cursor = HoverCursor(p);
+            Cursor = HoverCursor(p, e.KeyModifiers);
             return;
         }
         if (Target() is not { } target) return;
@@ -467,6 +552,58 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
                 label = horizontal ? "Stretch width in monitor" : "Stretch height in monitor";
                 break;
             }
+            case Kind.Anchor:
+            {
+                // The pivot follows the pointer in picture space; position compensates so the picture stays put.
+                if (!d.M0.TryInvert(out var invA)) return;
+                var q = p.Transform(invA);
+                if (!e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+                {
+                    // Snap to the centre, corners and edge midpoints (screen-space threshold).
+                    foreach (var fxp in new[] { 0.0, 0.5, 1.0 })
+                        foreach (var fyp in new[] { 0.0, 0.5, 1.0 })
+                        {
+                            var spot = new Point(fxp * fit.Width, fyp * fit.Height);
+                            if (Dist(spot.Transform(d.M0), p) <= SnapPx) { q = spot; goto snapped; }
+                        }
+                    snapped:;
+                }
+                var oldA = (d.A / 100 * fit.Width, d.B / 100 * fit.Height);
+                var (dx, dy) = TransformFit.AnchorCompensation(oldA, (q.X, q.Y), t.Scale.At(rel), t.ScaleWidth.At(rel), t.ScaleHeight.At(rel), t.Rotation.At(rel));
+                double Pct(double v) => Math.Clamp(Math.Round(v, 2), -200, 300);
+                cmds =
+                [
+                    new SetParam(clip.Id, "transform.anchorX", Pct(q.X / fit.Width * 100), At(t.AnchorX)),
+                    new SetParam(clip.Id, "transform.anchorY", Pct(q.Y / fit.Height * 100), At(t.AnchorY)),
+                    new SetParam(clip.Id, "transform.positionX", Math.Round(d.C + dx, 3), At(t.PositionX)),
+                    new SetParam(clip.Id, "transform.positionY", Math.Round(d.D + dy, 3), At(t.PositionY)),
+                ];
+                label = "Move anchor point";
+                InvalidateVisual();
+                break;
+            }
+            case Kind.Crop:
+            {
+                if (!d.M0.TryInvert(out var invC)) return;
+                var q = p.Transform(invC);
+                var fx = clip.Effects.FirstOrDefault(x => x.Type == "crop");
+                if (fx is null)
+                {
+                    var add = _session.Engine.Execute(new EditRequest { Label = "Crop in monitor", Commands = [new AddEffect(clip.Id, "crop")], MergeKey = d.Gesture });
+                    if (!add.Success) { ErrorRaised?.Invoke(add.ErrorSummary); return; }
+                    fx = _session.Project.ActiveSequence.FindClip(clip.Id)!.Value.Clip.Effects.First(x => x.Type == "crop");
+                }
+                double V(string n) => EffectCatalog.Value(fx, n, rel);
+                var (cl, cr, ct, cb) = CropFor(d.Side, q, fit, (V("left"), V("right"), V("top"), V("bottom")));
+                long? CAt(string n) => fx.Params.GetValueOrDefault(n)?.IsAnimated == true ? rel : null;
+                cmds = [];
+                if ((d.Side & CropLeft) != 0) cmds.Add(new SetParam(clip.Id, $"effect.{fx.Id}.left", cl, CAt("left")));
+                if ((d.Side & CropRight) != 0) cmds.Add(new SetParam(clip.Id, $"effect.{fx.Id}.right", cr, CAt("right")));
+                if ((d.Side & CropTop) != 0) cmds.Add(new SetParam(clip.Id, $"effect.{fx.Id}.top", ct, CAt("top")));
+                if ((d.Side & CropBottom) != 0) cmds.Add(new SetParam(clip.Id, $"effect.{fx.Id}.bottom", cb, CAt("bottom")));
+                label = "Crop in monitor";
+                break;
+            }
             case Kind.Rotate:
                 var a0 = Math.Atan2(d.Start.Y - anchor.Y, d.Start.X - anchor.X);
                 var a1 = Math.Atan2(p.Y - anchor.Y, p.X - anchor.X);
@@ -544,12 +681,15 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         return (posX - dy * Math.Sin(r), posY + dy * Math.Cos(r));
     }
 
-    private Cursor HoverCursor(Point p)
+    private Cursor HoverCursor(Point p, KeyModifiers modifiers = KeyModifiers.None)
     {
         if (Target() is not { } target) return Cursor.Default;
         var (clip, rel, fit) = target;
         var m = ClipToView(clip, rel, fit);
         var c = Corners(fit, m);
+        var anchorAt = new Point(clip.Transform.AnchorX.At(rel) / 100 * fit.Width, clip.Transform.AnchorY.At(rel) / 100 * fit.Height).Transform(m);
+        if (!_distort && modifiers.HasFlag(KeyModifiers.Control) && Dist(anchorAt, p) <= AnchorGrab) return new Cursor(StandardCursorType.Cross);
+        if (_crop && CropUnavailableReason(clip) is null && CropHandles(CropRect(clip, rel, fit), m).Any(k => Dist(k.At, p) <= Grab)) return new Cursor(StandardCursorType.SizeAll);
         if (Dist(RotateHandle(c), p) <= Grab + 2 || InRotateZone(c, m, fit, p)) return new Cursor(StandardCursorType.Hand);
         if (c.Any(k => Dist(k, p) <= Grab)) return new Cursor(StandardCursorType.TopLeftCorner);
         var sideIndex = Array.FindIndex(Sides(c), k => Dist(k, p) <= Grab);

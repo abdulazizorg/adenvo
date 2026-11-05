@@ -126,4 +126,50 @@ public class MonitorTests(MediaFixture fx)
             Assert.InRange(f.Rgba[i + 2], 30 - 6, 30 + 6);
         }
     }
+
+    [Theory]
+    [InlineData(100, 100, 100, 0)]
+    [InlineData(60, 130, 80, 25)]
+    [InlineData(250, 100, 100, -90)]
+    [InlineData(35, 70, 140, 200)]
+    public void Moving_the_anchor_with_compensation_keeps_every_picture_corner_in_place(double scale, double sw, double sh, double rot)
+    {
+        const double w = 640, h = 360;
+        (double X, double Y) Map((double X, double Y) p, (double X, double Y) a, (double X, double Y) pos)
+        {
+            var s1 = scale / 100 * sw / 100;
+            var s2 = scale / 100 * sh / 100;
+            var r = rot * Math.PI / 180;
+            var x = s1 * (p.X - a.X);
+            var y = s2 * (p.Y - a.Y);
+            return (Math.Cos(r) * x - Math.Sin(r) * y + pos.X + a.X, Math.Sin(r) * x + Math.Cos(r) * y + pos.Y + a.Y);
+        }
+        var oldA = (w * 0.5, h * 0.5);
+        var newA = (w * 0.1, h * 0.85);
+        var pos = (12.0, -7.0);
+        var (dx, dy) = TransformFit.AnchorCompensation(oldA, newA, scale, sw, sh, rot);
+        foreach (var corner in new[] { (0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (123.0, 77.0) })
+        {
+            var before = Map(corner, oldA, pos);
+            var after = Map(corner, newA, (pos.Item1 + dx, pos.Item2 + dy));
+            Assert.Equal(before.X, after.X, 6);
+            Assert.Equal(before.Y, after.Y, 6);
+        }
+    }
+
+    [Fact]
+    public async Task Compensated_anchor_move_renders_the_same_picture()
+    {
+        var (e, clip) = await Still();
+        Assert.True(e.Execute("Pose", new SetParam(clip, "transform.scale", 60), new SetParam(clip, "transform.rotation", 20), new SetParam(clip, "transform.positionX", 40)).Success);
+        var renderer = new FrameRenderer(fx.Tools);
+        var before = await renderer.RenderAsync(e.Project, e.Project.ActiveSequence, 5, 640, 360);
+        // The picture is 640x320 (fitted); move the anchor to 10 % / 20 % with the compensating position.
+        var (dx, dy) = TransformFit.AnchorCompensation((320, 160), (64, 64), 60, 100, 100, 20);
+        Assert.True(e.Execute("Anchor", new SetParam(clip, "transform.anchorX", 10), new SetParam(clip, "transform.anchorY", 20),
+            new SetParam(clip, "transform.positionX", 40 + dx), new SetParam(clip, "transform.positionY", dy)).Success);
+        var after = await renderer.RenderAsync(e.Project, e.Project.ActiveSequence, 5, 640, 360);
+        var diff = before.Rgba.Zip(after.Rgba).Max(p => Math.Abs(p.First - p.Second));
+        Assert.True(diff <= 2, $"picture moved: max difference {diff}");
+    }
 }

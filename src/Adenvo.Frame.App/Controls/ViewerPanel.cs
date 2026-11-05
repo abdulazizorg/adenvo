@@ -147,7 +147,13 @@ public sealed class ViewerPanel : DockPanel
         _masks.Show(clipId, _frame);
         var video = clipId is not null && _session.Project.ActiveSequence.FindClip(clipId) is { Track.Kind: TrackKind.Video };
         _fit.IsEnabled = _fill.IsEnabled = video;
+        var reason = video && _session.Project.ActiveSequence.FindClip(clipId!) is { } hit ? _masks.CropUnavailableReason(hit.Clip) : null;
+        _cropToggle.IsEnabled = video && reason is null;
+        ToolTip.SetTip(_cropToggle, reason ?? "Crop mode: the green handles crop the selected clip's edges (its Crop effect; added on the first drag). Click again to go back to the transform handles.");
+        if (!_cropToggle.IsEnabled) _masks.CropMode = false;
     }
+
+    private readonly ToggleButton _cropToggle = new() { Content = "Crop", FontSize = 12, Height = 26, Padding = new Thickness(6, 0), IsEnabled = false, VerticalContentAlignment = VerticalAlignment.Center };
 
     /// <summary>Fit (fill = false) or Fill the selected clip in the frame; see TransformFit for the exact rule.</summary>
     internal Core.Commands.EditResult? FitSelected(bool fill) => _selectedClip is { } id ? _masks.FitClip(id, _frame, fill) : null;
@@ -212,6 +218,9 @@ public sealed class ViewerPanel : DockPanel
         _fill.Click += (_, _) => FitSelected(true);
         // Monitor view tools live in the panel header (next to "Program"), so the transport row never overflows.
         HeaderTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        _cropToggle.IsCheckedChanged += (_, _) => _masks.CropMode = _cropToggle.IsChecked == true;
+        _masks.CropModeChanged += () => _cropToggle.IsChecked = _masks.CropMode;
+        HeaderTools.Children.Add(_cropToggle);
         HeaderTools.Children.Add(_fit);
         HeaderTools.Children.Add(_fill);
         HeaderTools.Children.Add(new Border { Width = 1, Height = 18, Background = Ui.B(Ui.Divider), Margin = new Thickness(4, 0) });

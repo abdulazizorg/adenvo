@@ -36,4 +36,24 @@ public static class TransformFit
         var ty = s * (dx * sn + dy * c);
         return (s * 100, dx - tx, dy - ty);
     }
+
+    /// <summary>
+    /// Position change that keeps the picture exactly where it is on screen when the anchor point moves from
+    /// <paramref name="oldAnchor"/> to <paramref name="newAnchor"/> (picture pixels). From
+    /// p' = R·S·(p − a) + c + pos + a − size/2 for every p: pos' = pos + (I − R·S)(a − a').
+    /// </summary>
+    public static (double DX, double DY) AnchorCompensation((double X, double Y) oldAnchor, (double X, double Y) newAnchor,
+        double scalePct, double stretchWidthPct, double stretchHeightPct, double rotationDeg)
+    {
+        var dx = oldAnchor.X - newAnchor.X;
+        var dy = oldAnchor.Y - newAnchor.Y;
+        var sx = scalePct / 100 * stretchWidthPct / 100;
+        var sy = scalePct / 100 * stretchHeightPct / 100;
+        var r = rotationDeg * Math.PI / 180;
+        var c = Math.Cos(r);
+        var s = Math.Sin(r);
+        var rx = c * sx * dx - s * sy * dy;
+        var ry = s * sx * dx + c * sy * dy;
+        return (dx - rx, dy - ry);
+    }
 }

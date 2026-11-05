@@ -277,6 +277,15 @@ repo), **Historical** (claimed in an earlier session, no retained result file), 
 | Not in this increment | Planned | Higher-precision / linear working space with versioned processing, LUTs, free-position and hue curves, HSL qualification by saturation/luminance with matte view, shot matching, colour management/HDR. Monitor backlog: checkerboard during playback, runtime check at non-100 % Windows scaling, full-resolution inspection above 1920 px. |
 | Test run (this session) | Done | 107 engine + 38 UI tests pass. One UI run failed in `Home_lists_saved_projects…` because the screenshot-only path captured before the headless renderer had a frame (null); fixed by waiting for a frame, then the full suite passed. |
 
+## Increment 22 – crop and anchor in the Program Monitor (2026-11-05)
+
+| Area | Status | Evidence / gap |
+|---|---|---|
+| Anchor point: Ctrl + drag the circled cross in the monitor; snaps to the picture centre, corners and edge midpoints (8 screen px, Alt disables); the position compensates so the picture does not move; one undo step | Done | `TransformFit.AnchorCompensation` (pos′ = pos + (I − R·S)(a − a′)). `MonitorTests.Moving_the_anchor_with_compensation_keeps_every_picture_corner_in_place` (4 cases incl. stretch and rotation) and `Compensated_anchor_move_renders_the_same_picture` (max pixel difference ≤ 2). UI test `Anchor_drag_keeps_the_picture_and_crop_mode_edits_the_crop_effect`. A plain drag at the centre still moves the clip: the first version grabbed the anchor without Ctrl and broke `Monitor_zoom_pan…` (centre drag stopped moving the clip); fixed by requiring Ctrl. |
+| Crop mode (monitor header "Crop"): green side and corner handles edit the clip's first Crop effect (added on the first drag, same undo step); edges stop 1 % before the opposite edge; animated crop values get a key at the playhead | Done | Same UI test (left 25 %, corner right 10 % / bottom 20 %, undo removes the effect). Not offered when Corner Pin or Drop Shadow runs before Crop (the handle mapping would be wrong); the button explains why. Screenshot `docs/screens19/monitor-crop.png`. |
+| Not in this increment | Planned | Crop handles that account for geometry effects before Crop; anchor editing during 3D (pin) mode; multi-selection align/distribute; grid overlay. |
+| Test run (this session) | Done | 112 engine + 39 UI tests pass. |
+
 ## Later increments (all Planned)
 
 Subtitles (SRT/VTT), audio mixer/meters/EQ/loudness, voice generation (TTS,

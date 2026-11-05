@@ -1352,6 +1352,84 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void Anchor_drag_keeps_the_picture_and_crop_mode_edits_the_crop_effect()
+    {
+        var w = ShowWindow();
+        Import(w, MakeClip());
+        w.PlaceMediaAtPlayhead(w.Session!.Project.Media[0].Id);
+        var clip = w.Timeline.SelectedClipId!;
+        w.Timeline.SetPlayhead(10);
+        Dispatcher.UIThread.RunJobs();
+        var overlay = w.Viewer.MaskOverlay;
+        const double pad = Adenvo.Frame.App.Controls.MaskOverlay.Pad;
+        Adenvo.Frame.Core.Model.Clip C() => w.Session.Project.ActiveSequence.FindClip(clip)!.Value.Clip;
+        var view = (overlay.Bounds.Width - 2 * pad) / 1920.0;
+        Point V(double seqX, double seqY) => overlay.TranslatePoint(new Point(pad + seqX * view, pad + seqY * view), w)!.Value;
+
+        // Anchor: at 50 % scale (picture centred) Ctrl + drag the anchor cross onto the picture's top-left corner. It snaps
+        // there, and the position compensates by (I - S)(a - a2) = 0.5 x (960, 540), so the picture does not move.
+        Assert.True(w.Session.Engine.Execute("Half", [new SetParam(clip, "transform.scale", 50)]).Success);
+        Dispatcher.UIThread.RunJobs();
+        var anchorAt = V(960, 540);
+        var corner = V(480 + 3, 270 + 2);
+        var ctrl = RawInputModifiers.Control;
+        w.MouseDown(anchorAt, MouseButton.Left, ctrl); w.MouseMove(anchorAt + new Point(-20, -10), ctrl); w.MouseMove(corner, ctrl); w.MouseUp(corner, MouseButton.Left, ctrl);
+        Dispatcher.UIThread.RunJobs();
+        var t = C().Transform;
+        Assert.Equal(0, t.AnchorX.Value, 2);
+        Assert.Equal(0, t.AnchorY.Value, 2);
+        Assert.Equal(480, t.PositionX.Value, 1);
+        Assert.Equal(270, t.PositionY.Value, 1);
+        Assert.True(w.Session.Engine.Undo().Success);
+        Assert.Equal(50, C().Transform.AnchorX.Value);
+        Assert.Equal(0, C().Transform.PositionX.Value);
+        Assert.True(w.Session.Engine.Execute("Full", [new SetParam(clip, "transform.scale", 100)]).Success);
+        Dispatcher.UIThread.RunJobs();
+        System.Threading.Thread.Sleep(600); // the next press must not count as a double-click
+
+        // Crop mode: drag the left crop handle a quarter of the way in: Crop effect added with left about 25 %.
+        w.Viewer.SetSelection(clip);
+        overlay.CropMode = true;
+        Dispatcher.UIThread.RunJobs();
+        var left = V(0, 540);
+        var to = V(480, 540);
+        w.MouseDown(left, MouseButton.Left); w.MouseMove(left + new Point(10, 0)); w.MouseMove(to); w.MouseUp(to, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        var crop = C().Effects.Single(x => x.Type == "crop");
+        Assert.InRange(crop.Params["left"].Value, 24, 26);
+        Assert.Equal(100, C().Transform.Scale.Value); // the transform was not touched
+        System.Threading.Thread.Sleep(600);
+        // A corner handle crops two edges at once.
+        var br = V(1920, 1080);
+        var brTo = V(1920 * 0.9, 1080 * 0.8);
+        w.MouseDown(br, MouseButton.Left); w.MouseMove(br - new Point(5, 5)); w.MouseMove(brTo); w.MouseUp(brTo, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        crop = C().Effects.Single(x => x.Type == "crop");
+        Assert.InRange(crop.Params["right"].Value, 9, 11);
+        Assert.InRange(crop.Params["bottom"].Value, 19, 21);
+        Assert.True(w.Session.Engine.Undo().Success);
+        Assert.True(w.Session.Engine.Undo().Success);
+        Assert.DoesNotContain(C().Effects, x => x.Type == "crop");
+        var shots = Environment.GetEnvironmentVariable("ADENVO_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(shots))
+        {
+            Assert.True(w.Session.Engine.Execute("Crop", [new AddEffect(clip, "crop")]).Success);
+            var id = C().Effects.Single(x => x.Type == "crop").Id;
+            Assert.True(w.Session.Engine.Execute("Crop", [new SetParam(clip, $"effect.{id}.left", 15), new SetParam(clip, $"effect.{id}.top", 10)]).Success);
+            Pump(() => !w.Viewer.IsRendering);
+            for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(30); }
+            w.CaptureRenderedFrame()!.Save(Path.Combine(shots, "monitor-crop.png"));
+        }
+
+        // Crop handles are refused when Corner Pin runs before the crop (the handle mapping would be wrong).
+        Assert.True(w.Session.Engine.Execute("Pin", [new AddEffect(clip, "corner_pin", 0)]).Success);
+        w.Viewer.SetSelection(clip);
+        Assert.False(overlay.CropMode);
+        Assert.NotNull(overlay.CropUnavailableReason(C()));
+        w.DiscardAndClose();
+    }
+
+    [AvaloniaFact]
     public void Wheel_scrolls_tracks_shift_wheel_scrolls_time_and_ctrl_wheel_zooms()
     {
         var w = ShowWindow();
