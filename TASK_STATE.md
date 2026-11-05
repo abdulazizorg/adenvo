@@ -1,28 +1,43 @@
-# Task state (handoff)
+# Task state (handoff checkpoint)
 
-Updated 2026-10-28.
+Updated 2026-11-05 after increment 23. Feature truth: `docs/STATUS.md` (increments 20–23 use evidence labels:
+"run this session" / "historical" / "source confirmed"). Colour semantics: `docs/COLOR_PIPELINE.md`.
+Licences: `docs/DEPENDENCIES.md`. Build notes: `docs/BUILDING.md`. `docs/FEATURE_INVENTORY.md` is stale (marked).
 
-Stack: .NET 10 + Avalonia 11.3.22 desktop app; SkiaSharp 2.88.9 compositor; FFmpeg/ffprobe as external
-processes (decode, audio mix, encode). Solution `Adenvo.Frame.slnx`. See `docs/BUILDING.md`, feature truth in
-`docs/STATUS.md`, licences in `docs/DEPENDENCIES.md`.
+Stack: .NET 10 + Avalonia 11.3.22, SkiaSharp 2.88.9 compositor shared by preview/playback/export, FFmpeg as an
+external process. Solution `Adenvo.Frame.slnx`. Git repository (baseline `eb92500`); commit each increment.
 
-Done: increment 1 (engine, persistence, import, timeline, viewer, verified export) and increment 2
-(real-time playback with audio clock, timeline filmstrip, Skia compositor shared by viewer/playback/export,
-transforms, keyframes with easing, effect stack with 9 effects, precision inspector, project format v2 with
-migration) and increment 3 (title clips with fill/outline/shadow/background, Ctrl+T, title inspector).
-Increment 4: transitions (9 types, handle checks, pruning with notes) and Explorer drag-and-drop import.
-Increment 5: home screen with recent projects (thumbnails), new-project dialog, project tabs (EditorView per tab, MainWindow hosts tabs + menu), palette from the earlier Adenvo design.
-Increments 6–8: NLE ease of use (drag-and-drop, Effects/Sounds panels, Selection/Razor tools), professional redesign (tokens, icons, monitor transport, timeline headers, tested at 1366–2560 px), original SFX library.
-61 engine/media + 14 headless UI tests pass. Code lives in D:\Downloads\Adenvo\adenvo.
-The governing requirement list is the owner's master instruction; progress against it and the next tasks are in docs/FEATURE_INVENTORY.md.
+## Working rules agreed with the owner (2026-11-05)
 
-Machine note: the development laptop has 7.7 GB RAM and often < 1 GB free; build with
-`dotnet build -m:1 -p:UseSharedCompilation=false` when MSBuild runs out of memory.
+- Evidence first: audit, then small complete increments (UI + engine + persistence + undo + preview/export + tests).
+- Report in Uzbek: what works, checks actually run, limitations, next increment. Tests are the agent's own checks.
+- Keep Auto Color's button removed. Keep opaque-black export; transparent output is a separate future feature.
+- Low-memory laptop (7.7 GB, often < 1 GB commit headroom): build with `-m:1 -p:UseSharedCompilation=false`,
+  run `dotnet build-server shutdown` before UI/export test runs.
 
-Next increments, in order:
-3. Color: curves, lift/gamma/gain wheels, LUT import, scopes (waveform, histogram, vectorscope).
-4. Masks (rectangle, ellipse, bezier) with feather/invert/animation.
-5. Audio: track mixer, pan, fades, meters, EQ/compressor/limiter, loudness normalization.
-6. Subtitles SRT/VTT import/export, burn-in.
-7. Voice generation (TTS) from a local open model after licence review (candidates: Piper voices, Kokoro-82M).
-8. Settings dialog, remappable shortcuts, MCP server over the command engine.
+## Done in this session
+
+20 monitor zoom/pan/checkerboard/Fit-Fill · 21 Color tab foundation (sections, in-place looks, reset/bypass, scopes
+validated) · 22 Ctrl+drag anchor with compensation, crop mode · 23 polygon/Bézier path masks with mask pen.
+Last run: 115 engine + 40 UI tests pass (TRX logs were kept in the session scratchpad, not in the repo).
+
+## Next increments, in the owner's order
+
+C. Background job system (queued/running/completed/failed/cancelled, progress, cancellation, bounded concurrency,
+   atomic commits, stale-result protection) and a derived-asset store: identity = media content hash (background
+   hashing, size/mtime only as a lookup accelerator) + source-time range (timestamps / indexed frame map for VFR)
+   + algorithm/model version + parameters + resolution + decode normalisation; separate regenerable caches from
+   project-referenced and user-corrected assets; never evict the latter; define save/relink/package behaviour.
+D. Point tracking, then planar (homography) tracking with confidence, manual correction, scene-cut stop; attach an
+   image/text to a tracked wall via Corner Pin data; occlusion matte. Resolution-aware error thresholds defined
+   before testing on real sequences.
+E. Background removal: segmentation vs fine matting (licence review of models first; nothing downloaded yet).
+F. Object removal: tracked masks + clone/patch + clean plate; model inpainting only after backend validation.
+G. Face-region tracking and targeted blemish healing.
+H. Remaining timeline (markers, in/out, source monitor, roll/slip/slide), audio (pan, fades, meters, loudness),
+   captions (SRT/VTT), export formats (gated by an encoder probe), workspace/localisation.
+
+Backlog notes kept from reviews: checkerboard during playback; runtime check at non-100 % Windows scaling; preview
+render capped at 1920 px; crop handles unavailable after Corner Pin/Drop Shadow; path outlines not animated; no
+vertex add/remove; colour pipeline is 8-bit display-referred (versioned higher-precision pipeline, LUTs, hue curves,
+HSL matte view, shot matching all planned).
