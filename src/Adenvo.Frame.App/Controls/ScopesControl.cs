@@ -10,9 +10,10 @@ namespace Adenvo.Frame.App.Controls;
 public enum ScopeKind { Waveform, Parade, Histogram, Vectorscope }
 
 /// <summary>
-/// Video scopes of the frame the Program monitor shows: luma waveform, RGB parade, RGB histogram and vectorscope
-/// (Rec.709 Cb/Cr with 75 % colour-bar targets). They read the same composited pixels as export, so they measure
-/// the real result. 0 % / 100 % lines mark black and white clipping.
+/// Video scopes of the frame the Program monitor shows (see <see cref="ScopeMath"/> for the exact signal): luma
+/// waveform, RGB parade, RGB histogram and vectorscope (BT.709 Cb/Cr with 75 % colour-bar targets). The input is the
+/// composited picture over black at preview resolution, 8-bit full-range gamma-encoded R′G′B′ — the same pixels export
+/// encodes, before export's conversion to limited-range Y′CbCr. 0 % / 100 % lines are code values 0 and 255.
 /// </summary>
 public sealed class ScopesControl : Control
 {
@@ -38,24 +39,22 @@ public sealed class ScopesControl : Control
         const int W = 256, H = 128;
         var acc = new int[W * H * 3];
         var rgba = f.Rgba;
-        var step = Math.Max(1, f.Width * f.Height / 60000);
-        long low = 0, high = 0, n = 0;
-        var hist = new int[3, Bins];
+        var step = ScopeMath.Step(f.Width * f.Height);
+        long n = 0;
+        var hist = Kind == ScopeKind.Histogram ? ScopeMath.Histogram(rgba, f.Width * f.Height, step) : new int[3, Bins];
+        (ClippedLow, ClippedHigh) = ScopeMath.Clipping(rgba, f.Width * f.Height, step);
         for (var i = 0; i < f.Width * f.Height; i += step)
         {
             var o = i * 4;
             int r = rgba[o], g = rgba[o + 1], b = rgba[o + 2];
             n++;
-            if (r <= 1 && g <= 1 && b <= 1) low++;
-            if (r >= 254 && g >= 254 && b >= 254) high++;
             var x = i % f.Width;
             switch (Kind)
             {
                 case ScopeKind.Waveform:
                 {
-                    var luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                     var col = x * W / f.Width;
-                    var row = H - 1 - (int)(luma / 255 * (H - 1));
+                    var row = ScopeMath.Row(ScopeMath.Luma(r, g, b), H);
                     for (var c = 0; c < 3; c++) acc[(row * W + col) * 3 + c]++;
                     break;
                 }
@@ -65,19 +64,17 @@ public sealed class ScopesControl : Control
                     int[] v = [r, g, b];
                     for (var c = 0; c < 3; c++)
                     {
-                        var row = H - 1 - v[c] * (H - 1) / 255;
+                        var row = ScopeMath.Row(v[c], H);
                         acc[(row * W + c * (W / 3) + col) * 3 + c]++;
                     }
                     break;
                 }
                 case ScopeKind.Histogram:
-                    hist[0, r]++; hist[1, g]++; hist[2, b]++;
-                    break;
+                    break; // counted above with the same sampling
                 default:
                 {
                     // Rec.709 Cb/Cr, centred, scaled to the square.
-                    var cb = -0.1146 * r - 0.3854 * g + 0.5 * b;
-                    var cr = 0.5 * r - 0.4542 * g - 0.0458 * b;
+                    var (cb, cr) = ScopeMath.Chroma(r, g, b);
                     var px = (int)Math.Clamp(W / 2 + cb / 255 * H * 0.95, 0, W - 1);
                     var py = (int)Math.Clamp(H / 2 - cr / 255 * H * 0.95, 0, H - 1);
                     acc[(py * W + px) * 3]++; acc[(py * W + px) * 3 + 1]++; acc[(py * W + px) * 3 + 2]++;
@@ -85,8 +82,6 @@ public sealed class ScopesControl : Control
                 }
             }
         }
-        ClippedLow = n == 0 ? 0 : (double)low / n;
-        ClippedHigh = n == 0 ? 0 : (double)high / n;
         var bmp = new WriteableBitmap(new PixelSize(W, H), new Vector(96, 96), PixelFormat.Rgba8888, AlphaFormat.Premul);
         var pixels = new byte[W * H * 4];
         if (Kind == ScopeKind.Histogram)
@@ -147,7 +142,8 @@ public sealed class ScopesControl : Control
             (double R, double G, double B)[] bars = [(.75, 0, 0), (.75, 0, .75), (0, 0, .75), (0, .75, .75), (0, .75, 0), (.75, .75, 0)];
             foreach (var (br, bg, bb) in bars)
             {
-                var p = Map(-0.1146 * br - 0.3854 * bg + 0.5 * bb, 0.5 * br - 0.4542 * bg - 0.0458 * bb);
+                var (tcb, tcr) = ScopeMath.Chroma((int)Math.Round(br * 255), (int)Math.Round(bg * 255), (int)Math.Round(bb * 255));
+                var p = Map(tcb / 255, tcr / 255);
                 ctx.DrawRectangle(null, new Pen(new SolidColorBrush(Colors.White, 0.45), 1), new Rect(p.X - 4, p.Y - 4, 8, 8));
             }
         }

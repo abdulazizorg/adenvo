@@ -116,6 +116,7 @@ public sealed class EditorView : UserControl
         _viewer.FrameShown += _color.ShowFrame;
         _color.StatusRaised += ShowStatus;
         _color.PreviewRequested += (transform, label) => { if (!IsPlaying) _viewer.PreviewWith(transform, label); };
+        _color.SeekRequested += f => _timeline.SetPlayhead(f);
         _viewer.MaskError += ShowError;
         _timeline.ErrorRaised += ShowError;
         _timeline.ClipMenuRequested += (clip, frame, at) => ShowTimelineMenu(clip, frame, _timeline.JunctionAt(at)?.Left.Id);

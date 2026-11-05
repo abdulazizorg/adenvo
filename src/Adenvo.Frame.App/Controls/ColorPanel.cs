@@ -5,25 +5,38 @@ using Adenvo.Frame.Core.Model;
 using Adenvo.Frame.Media.Compose;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Effect = Adenvo.Frame.Core.Model.Effect;
 
 namespace Adenvo.Frame.App.Controls;
 
 /// <summary>
-/// The Color tab: one place for light and colour of the selected clip. "Auto" measures the clip's real frame at the
-/// playhead and sets Color Correction values; sliders edit exposure, contrast, shadows, highlights, white balance and
-/// saturation; looks apply a finished grade. Everything is stored as ordinary effects (Color Correction, Shadows /
-/// Highlights, Curves), so it stays editable in Effect Controls, undoable and identical in export.
+/// The Color tab: the selected clip's colour grade, organised in collapsible sections (Scopes, Basic Correction,
+/// Curves, Color Wheels, HSL Secondary, Creative Looks, Vignette). Every control edits an ordinary effect on the clip
+/// (Color Correction, Shadows / Highlights, Curves, Color Wheels, HSL Secondary, Vignette), so it stays editable in
+/// Effect Controls, undoable and identical in export. Processing semantics are unchanged from earlier versions, so old
+/// grades render exactly as before.
+///
+/// Rules:
+/// - Editing targets one effect instance per section. With several instances of a type, a selector names the one edited
+///   (stack position); otherwise the first instance is used. A missing effect is appended to the end of the stack on the
+///   first edit, in the same undo step as the edit. Existing effects are never removed or reordered here.
+/// - One continuous gesture (drag, wheel drag) is one undo step.
+/// - Reset sets every non-animated parameter of the section's effects to its default. Animated parameters keep their
+///   keyframes untouched (the status line says how many were kept). The per-control ↺ on an animated value writes the
+///   default as a keyframe at the playhead.
+/// - Bypass turns the section's effects off (Effect Controls' enable switch); values and keyframes stay.
 /// </summary>
 public sealed class ColorPanel : ScrollViewer
 {
     protected override Type StyleKeyOverride => typeof(ScrollViewer);
 
     private readonly EditorSession _session;
-    private readonly StackPanel _stack = new() { Margin = new Thickness(12, 8, 12, 12), Spacing = 4 };
+    private readonly StackPanel _stack = new() { Margin = new Thickness(12, 4, 12, 12), Spacing = 2 };
     private readonly List<ScrubNumber> _scrubs = [];
     private readonly TextBlock _autoInfo = new() { FontSize = 11, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap };
     private string? _clipId;
@@ -32,24 +45,59 @@ public sealed class ColorPanel : ScrollViewer
 
     public event Action<string>? ErrorRaised;
     public event Action<string>? StatusRaised;
+    /// <summary>A keyframe navigation button asks to move the playhead (sequence frame).</summary>
+    public event Action<long>? SeekRequested;
     /// <summary>Hovering a look: (preview transform or null, label).</summary>
     public event Action<Func<Project, Project>?, string?>? PreviewRequested;
 
     private readonly ScopesControl _scopes = new();
     private readonly TextBlock _clip = new() { FontSize = 11, Margin = new Thickness(0, 3, 0, 0) };
     private readonly List<ColorWheel> _wheels = [];
+    private readonly List<CurvesEditor> _curves = [];
+    private readonly Border _scopesBox;
     internal ScopesControl Scopes => _scopes;
+
+    /// <summary>Section collapsed state (kept while the app runs).</summary>
+    private static readonly Dictionary<string, bool> Collapsed = new() { ["vignette"] = false };
+    /// <summary>Effect instance chosen per clip and effect type when a clip has several of that type.</summary>
+    private readonly Dictionary<(string Clip, string Type), string> _instance = [];
+
+    /// <summary>Concise, accurate tooltips for the colour parameters (the effect catalogue holds ranges and defaults).</summary>
+    private static readonly Dictionary<string, string> Tips = new()
+    {
+        ["color.exposure"] = "Gain in stops (×2 per stop) applied to the gamma-encoded picture. Display-referred, not scene-linear exposure; brights clip at white.",
+        ["color.contrast"] = "Steeper or flatter tones around mid grey (code value 128).",
+        ["color.brightness"] = "Adds or subtracts a constant level from all channels.",
+        ["color.temperature"] = "Warmer (red up, blue down) or cooler. A simple channel gain, not a chromatic-adaptation transform.",
+        ["color.tint"] = "Green (negative) or magenta (positive) shift.",
+        ["color.saturation"] = "Colour intensity around BT.709 luma: 0 % = greyscale, 100 % = unchanged.",
+        ["shadows_highlights.shadows"] = "Lifts (positive) or deepens (negative) the darker tones with a global tone curve.",
+        ["shadows_highlights.highlights"] = "Recovers (negative) or boosts (positive) the brighter tones with a global tone curve.",
+        ["color_wheels.liftLuma"] = "Raises or lowers the black level (lift).",
+        ["color_wheels.gammaLuma"] = "Brightens or darkens the midtones (gamma).",
+        ["color_wheels.gainLuma"] = "Raises or lowers the white level (gain).",
+        ["hsl_secondary.hue"] = "Centre of the colour range to change (sky ≈ 210°, skin ≈ 25°, grass ≈ 100°).",
+        ["hsl_secondary.range"] = "Width of the selected hue range.",
+        ["hsl_secondary.softness"] = "How gradually the selection fades at the range edges.",
+        ["hsl_secondary.minSat"] = "Pixels less saturated than this are left alone (keeps greys and whites clean).",
+        ["hsl_secondary.hueShift"] = "Rotates the hue of the selected colours.",
+        ["hsl_secondary.saturation"] = "More or less saturation for the selected colours.",
+        ["hsl_secondary.lightness"] = "Lighter or darker selected colours.",
+        ["vignette.amount"] = "How dark the edges get.",
+        ["vignette.size"] = "Size of the untouched centre area.",
+        ["vignette.softness"] = "How gradually the darkening fades in.",
+    };
 
     public ColorPanel(EditorSession session)
     {
         _session = session;
-        var kinds = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 0, 0, 4) };
+        var kinds = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 0, 0, 4) };
         foreach (var (kind, label, tip) in new[]
         {
-            (ScopeKind.Waveform, "Waveform", "Brightness of every column: 0 % = black at the bottom, 100 % = white at the top"),
-            (ScopeKind.Parade, "RGB Parade", "Red, green and blue waveforms side by side: equal heights in greys mean neutral white balance"),
-            (ScopeKind.Histogram, "Histogram", "How many pixels have each brightness, per channel"),
-            (ScopeKind.Vectorscope, "Vectorscope", "Hue (angle) and saturation (distance from centre); boxes are 75 % colour-bar targets"),
+            (ScopeKind.Waveform, "Waveform", "BT.709 luma (Y′) of every column: 0 % = code value 0 (black) at the bottom, 100 % = 255 at the top"),
+            (ScopeKind.Parade, "RGB Parade", "Red, green and blue levels side by side: equal heights on greys mean a neutral balance"),
+            (ScopeKind.Histogram, "Histogram", "How many pixels have each code value, per channel"),
+            (ScopeKind.Vectorscope, "Vectorscope", "BT.709 Cb/Cr: hue is the angle, saturation the distance from the centre; boxes are 75 % colour-bar targets"),
         })
         {
             var b = new Button { Content = label, FontSize = 11, Padding = new Thickness(7, 2), Background = kind == ScopeKind.Waveform ? Ui.B(Ui.PanelRaised) : Brushes.Transparent };
@@ -62,12 +110,19 @@ public sealed class ColorPanel : ScrollViewer
             };
             kinds.Children.Add(b);
         }
-        var top = new StackPanel { Margin = new Thickness(12, 8, 12, 0) };
-        top.Children.Add(kinds);
-        top.Children.Add(new Border { Child = _scopes, CornerRadius = new CornerRadius(4), ClipToBounds = true, BorderBrush = Ui.B(Ui.Border), BorderThickness = new Thickness(1) });
-        top.Children.Add(_clip);
+        var scopes = new StackPanel();
+        scopes.Children.Add(kinds);
+        scopes.Children.Add(new Border { Child = _scopes, CornerRadius = new CornerRadius(4), ClipToBounds = true, BorderBrush = Ui.B(Ui.Border), BorderThickness = new Thickness(1) });
+        scopes.Children.Add(_clip);
+        var signal = new TextBlock
+        {
+            Text = "Signal: monitor frame · 8-bit full-range R′G′B′ · BT.709",
+            FontSize = 10.5, Foreground = Ui.B(Ui.TextDim), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0),
+        };
+        ToolTip.SetTip(signal, "The scopes measure the Program monitor frame (all layers and effects, over black) at preview resolution: 8-bit full-range, gamma-encoded R′G′B′ with BT.709 coefficients. Export converts the same pixels to limited-range Y′CbCr (16–235), so code value 0/255 here is 16/235 in the file. Not scene-linear, not HDR.");
+        scopes.Children.Add(signal);
+        _scopesBox = new Border { Child = scopes, Margin = new Thickness(0, 4, 0, 0) };
         var root = new StackPanel();
-        root.Children.Add(top);
         root.Children.Add(_stack);
         Content = root;
     }
@@ -78,6 +133,13 @@ public sealed class ColorPanel : ScrollViewer
         if (!IsEffectivelyVisible) return;
         _scopes.Show(frame);
         UpdateClipping();
+    }
+
+    /// <summary>The scopes are one long-lived control; take it out of the previous rebuild's section first.</summary>
+    private Border DetachedScopes()
+    {
+        if (_scopesBox.Parent is Panel old) old.Children.Remove(_scopesBox);
+        return _scopesBox;
     }
 
     private void UpdateClipping()
@@ -92,181 +154,342 @@ public sealed class ColorPanel : ScrollViewer
 
     public void Show(string? clipId) { _clipId = clipId; Rebuild(); }
 
-    public void SetPlayhead(long frame) => _playhead = frame;
+    public void SetPlayhead(long frame)
+    {
+        var old = _playhead;
+        _playhead = frame;
+        // Keyframe markers (◆ / ◇) depend on the playhead; only rebuild when the clip has animated colour values.
+        if (old != frame && IsEffectivelyVisible && _clipId is not null && _session.Project.ActiveSequence.FindClip(_clipId)?.Clip is { } c
+            && c.Effects.Any(e => GradeTypes.Contains(e.Type) && e.Params.Values.Any(v => v.IsAnimated)))
+            Rebuild();
+    }
+
+    /// <summary>Effect types the Color tab edits.</summary>
+    internal static readonly string[] GradeTypes = ["color", "shadows_highlights", "curves", "color_wheels", "hsl_secondary", "vignette"];
+
+    private bool Busy => _scrubs.Any(s => s.IsInteracting) || _wheels.Any(w => w.IsInteracting);
 
     public void Rebuild()
     {
-        if (_scrubs.Any(s => s.IsInteracting) || _wheels.Any(w => w.IsInteracting)) { _pending = true; return; }
+        if (Busy) { _pending = true; return; }
         _pending = false;
         var offset = Offset;
         _stack.Children.Clear();
         _scrubs.Clear();
         _wheels.Clear();
+        _curves.Clear();
         var seq = _session.Project.ActiveSequence;
         if (_clipId is null || seq.FindClip(_clipId) is not { Track.Kind: TrackKind.Video } hit)
         {
-            _stack.Children.Add(new TextBlock { Text = "Color", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = Ui.B(Ui.Text) });
-            _stack.Children.Add(new TextBlock { Text = "Select a video clip or title on the timeline to adjust its light and colour.\n\nAuto measures the real picture and corrects brightness, contrast and white balance in one click. Every change is a normal effect you can still edit or undo.", FontSize = 12, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6) });
+            _stack.Children.Add(new TextBlock { Text = "Color", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = Ui.B(Ui.Text), Margin = new Thickness(0, 6, 0, 0) });
+            _stack.Children.Add(new TextBlock { Text = "Select a video clip, title or shape on the timeline to grade it. The scopes below still show the monitor frame.", FontSize = 12, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6) });
+            AddSection("scopes", "Scopes", "Waveform, parade, histogram and vectorscope of the monitor frame.", null, b => b.Children.Add(DetachedScopes()));
+            Offset = offset;
             return;
         }
         var clip = hit.Clip;
         var locked = hit.Track.Locked;
-        var title = clip.IsTitle ? "Title" : _session.Project.FindMedia(clip.MediaId)?.Name ?? "Clip";
-        _stack.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = Ui.B(Ui.Text), TextTrimming = TextTrimming.CharacterEllipsis });
-
-
-        Section("Light");
-        var color = clip.Effects.FirstOrDefault(e => e.Type == "color");
-        var sh = clip.Effects.FirstOrDefault(e => e.Type == "shadows_highlights");
-        Slider(clip, locked, "color", color, "exposure");
-        Slider(clip, locked, "color", color, "contrast");
-        Slider(clip, locked, "shadows_highlights", sh, "shadows");
-        Slider(clip, locked, "shadows_highlights", sh, "highlights");
-        Slider(clip, locked, "color", color, "brightness");
-        Section("Color");
-        Slider(clip, locked, "color", color, "temperature");
-        Slider(clip, locked, "color", color, "tint");
-        Slider(clip, locked, "color", color, "saturation");
-
-        Section("Sky & light");
-        var sky = clip.Effects.FirstOrDefault(e => e.Type == "sky");
-        var skyRow = new WrapPanel();
-        for (var i = 0; i < Media.Compose.EffectProcessor.SkyPresets.Length; i++)
-        {
-            var index = i;
-            var (name, top, hor) = Media.Compose.EffectProcessor.SkyPresets[i];
-            Color C((double R, double G, double B) c) => Color.FromRgb((byte)(c.R * 255), (byte)(c.G * 255), (byte)(c.B * 255));
-            var swatch = new Border
-            {
-                Width = 56, Height = 30, CornerRadius = new CornerRadius(4),
-                Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative), GradientStops = [new GradientStop(C(top), 0), new GradientStop(C(hor), 1)] },
-            };
-            var selected = sky is not null && (int)Math.Round(EffectCatalog.Value(sky, "preset", 0)) == i;
-            var cell = new StackPanel { Spacing = 2 };
-            cell.Children.Add(swatch);
-            cell.Children.Add(new TextBlock { Text = name, FontSize = 10.5, Foreground = Ui.B(selected ? Ui.Accent : Ui.TextDim), HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center });
-            var b = new Button { Content = cell, Padding = new Thickness(3), Margin = new Thickness(0, 0, 4, 4), Background = Brushes.Transparent, BorderBrush = Ui.B(selected ? Ui.Accent : Colors.Transparent), BorderThickness = new Thickness(1), IsEnabled = !locked };
-            ToolTip.SetTip(b, $"{name} sky: hover to preview, click to apply. The sky is found by colour and position; fine-tune with the sliders below.");
-            b.PointerEntered += (_, _) => PreviewRequested?.Invoke(p => ReplaceClip(p, clip.Id, c => c with { Effects = c.Effects.Where(e => e.Type != "sky").Append(WithValues(EffectCatalog.Create("sky"), [("preset", index)])).ToImmutableList() }), $"Sky: {name}");
-            b.PointerExited += (_, _) => PreviewRequested?.Invoke(null, null);
-            b.Click += (_, _) => { PreviewRequested?.Invoke(null, null); SetEffectParams(clip.Id, "sky", Guid.NewGuid().ToString("N"), $"{name} sky", ("preset", index)); };
-            skyRow.Children.Add(b);
-        }
-        _stack.Children.Add(skyRow);
-        if (sky is not null)
-            foreach (var p in new[] { "strength", "horizon", "sensitivity", "softness", "clouds", "relight" }) Slider(clip, locked, "sky", sky, p);
-
-        Section("Color wheels");
-        var wheels = clip.Effects.FirstOrDefault(e => e.Type == "color_wheels");
-        var wheelRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*"), Margin = new Thickness(0, 4, 0, 0) };
-        var names = new[] { ("lift", "Shadows"), ("gamma", "Midtones"), ("gain", "Highlights") };
-        for (var i = 0; i < 3; i++)
-        {
-            var (key, name) = names[i];
-            var cell = new StackPanel { Spacing = 2, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center };
-            var rel = Math.Clamp(_playhead - clip.Start, 0, clip.Length - 1);
-            var wheel = new ColorWheel(wheels is null ? 0 : EffectCatalog.Value(wheels, key + "Hue", rel), wheels is null ? 0 : EffectCatalog.Value(wheels, key + "Amount", rel)) { IsEnabled = !locked, Width = 84, Height = 84 };
-            ToolTip.SetTip(wheel, $"{name}: drag towards a colour to tint the {name.ToLowerInvariant()} (Shift = fine). Double-click resets.");
-            _wheels.Add(wheel);
-            wheel.GestureEnded += () => { if (_pending) Dispatcher.UIThread.Post(Rebuild); };
-            wheel.Changing += (hue, amount, gesture) => SetEffectParams(clip.Id, "color_wheels", gesture, $"{name} colour", (key + "Hue", hue), (key + "Amount", amount));
-            cell.Children.Add(wheel);
-            cell.Children.Add(new TextBlock { Text = name, FontSize = 11, Foreground = Ui.B(Ui.TextDim), HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center });
-            Grid.SetColumn(cell, i);
-            wheelRow.Children.Add(cell);
-        }
-        _stack.Children.Add(wheelRow);
-        Slider(clip, locked, "color_wheels", wheels, "liftLuma");
-        Slider(clip, locked, "color_wheels", wheels, "gammaLuma");
-        Slider(clip, locked, "color_wheels", wheels, "gainLuma");
-
-        Section("HSL secondary (one colour)");
-        var hsl = clip.Effects.FirstOrDefault(e => e.Type == "hsl_secondary");
-        foreach (var p in new[] { "hue", "range", "softness", "hueShift", "saturation", "lightness" }) Slider(clip, locked, "hsl_secondary", hsl, p);
-        _stack.Children.Add(new TextBlock { Text = "Pick the colour to change with Target hue (sky ≈ 210°, skin ≈ 25°, grass ≈ 100°), then shift it.", FontSize = 11, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap });
-
-        Section("Looks");
-        var looks = new WrapPanel();
-        foreach (var look in AutoColor.Looks)
-        {
-            var b = new Button { Content = look.Label, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 5), FontSize = 12, IsEnabled = !locked };
-            ToolTip.SetTip(b, "Hover to preview in the monitor; click to apply (replaces this clip's colour settings).");
-            b.PointerEntered += (_, _) => PreviewRequested?.Invoke(p => WithLook(p, clip.Id, look.Id), $"Look: {look.Label}");
-            b.PointerExited += (_, _) => PreviewRequested?.Invoke(null, null);
-            b.Click += (_, _) => { PreviewRequested?.Invoke(null, null); ApplyLook(clip.Id, look.Id); };
-            looks.Children.Add(b);
-        }
-        _stack.Children.Add(looks);
-
-        var reset = new Button { Content = "Reset color", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0), IsEnabled = !locked };
-        ToolTip.SetTip(reset, "Removes Color Correction, Shadows / Highlights, Curves, Color Wheels and HSL Secondary from this clip");
-        reset.Click += (_, _) =>
-        {
-            var current = _session.Project.ActiveSequence.FindClip(clip.Id)!.Value.Clip;
-            var remove = current.Effects.Where(e => e.Type is "color" or "shadows_highlights" or "curves" or "color_wheels" or "hsl_secondary" or "sky").Select(e => (EditCommand)new RemoveEffect(clip.Id, e.Id)).ToArray();
-            if (remove.Length > 0) Execute("Reset color", remove);
-        };
-        _stack.Children.Add(reset);
+        var name = clip.IsTitle ? (clip.Title!.IsShape ? "Shape" : "Title") : _session.Project.FindMedia(clip.MediaId)?.Name ?? "Clip";
+        _stack.Children.Add(new TextBlock { Text = name, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = Ui.B(Ui.Text), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 6, 0, 0) });
         _stack.Children.Add(new TextBlock
         {
-            Text = "Colour is display-referred (Rec.709) and applied before the clip's transform, the same in preview and export. Fine-tune or keyframe the values in Effect Controls.",
-            FontSize = 11, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
+            Text = locked ? $"Track {hit.Track.Name} is locked: unlock it to grade this clip." : $"Track {hit.Track.Name} · {clip.Effects.Count(e => GradeTypes.Contains(e.Type))} colour effect(s) on this clip",
+            FontSize = 11, Foreground = Ui.B(locked ? Ui.Error : Ui.TextDim), Margin = new Thickness(0, 0, 0, 4),
+        });
+
+        AddSection("scopes", "Scopes", "Waveform, parade, histogram and vectorscope of the monitor frame.", null, b => b.Children.Add(DetachedScopes()));
+
+        AddSection("basic", "Basic Correction", "Exposure, contrast, white balance, saturation (Color Correction) and shadows / highlights (Shadows / Highlights).",
+            (clip, locked, ["color", "shadows_highlights"]), b =>
+            {
+                var color = Pick(clip, "color");
+                var sh = Pick(clip, "shadows_highlights");
+                InstanceChooser(b, clip, "color", "Color Correction");
+                InstanceChooser(b, clip, "shadows_highlights", "Shadows / Highlights");
+                Group(b, "Tone");
+                Slider(b, clip, locked, "color", color, "exposure");
+                Slider(b, clip, locked, "color", color, "contrast");
+                Slider(b, clip, locked, "shadows_highlights", sh, "highlights");
+                Slider(b, clip, locked, "shadows_highlights", sh, "shadows");
+                Slider(b, clip, locked, "color", color, "brightness");
+                Group(b, "White balance");
+                Slider(b, clip, locked, "color", color, "temperature");
+                Slider(b, clip, locked, "color", color, "tint");
+                Group(b, "Colour");
+                Slider(b, clip, locked, "color", color, "saturation");
+            });
+
+        AddSection("curves", "Curves", "Tone curves: red, green and blue first, then the RGB curve (five fixed input points each).", (clip, locked, ["curves"]), b =>
+        {
+            InstanceChooser(b, clip, "curves", "Curves");
+            var fx = Pick(clip, "curves");
+            var rel = Rel(clip);
+            var editor = new CurvesEditor((ch, input) => fx is null ? input : EffectCatalog.Value(fx, CurveMath.ParamName(ch, input), rel), !locked);
+            _curves.Add(editor);
+            editor.GestureEnded += () => { if (_pending) Dispatcher.UIThread.Post(Rebuild); };
+            editor.PointChanged += (ch, input, v, gesture) => SetEffectParams(clip.Id, "curves", gesture, $"{CurveMath.ChannelLabel(ch)} curve", (CurveMath.ParamName(ch, input), v));
+            editor.ChannelReset += ch => SetEffectParams(clip.Id, "curves", Guid.NewGuid().ToString("N"), $"Reset {CurveMath.ChannelLabel(ch)} curve", [.. CurveMath.Inputs.Select(i => (CurveMath.ParamName(ch, i), (double)i))]);
+            b.Children.Add(editor);
+            Hint(b, "Drag a point up or down; double-click it to reset. Inputs are fixed at 0, 25, 50, 75 and 100 %.");
+        });
+
+        AddSection("wheels", "Color Wheels", "Lift / gamma / gain: a colour push and a level for shadows, midtones and highlights.", (clip, locked, ["color_wheels"]), b =>
+        {
+            InstanceChooser(b, clip, "color_wheels", "Color Wheels");
+            var wheels = Pick(clip, "color_wheels");
+            var wheelRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*"), Margin = new Thickness(0, 4, 0, 0) };
+            var names = new[] { ("lift", "Shadows"), ("gamma", "Midtones"), ("gain", "Highlights") };
+            for (var i = 0; i < 3; i++)
+            {
+                var (key, label) = names[i];
+                var cell = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
+                var rel = Rel(clip);
+                var wheel = new ColorWheel(wheels is null ? 0 : EffectCatalog.Value(wheels, key + "Hue", rel), wheels is null ? 0 : EffectCatalog.Value(wheels, key + "Amount", rel)) { IsEnabled = !locked, Width = 84, Height = 84 };
+                ToolTip.SetTip(wheel, $"{label}: drag towards a colour to tint the {label.ToLowerInvariant()} (Shift = fine). Double-click resets.");
+                _wheels.Add(wheel);
+                wheel.GestureEnded += () => { if (_pending) Dispatcher.UIThread.Post(Rebuild); };
+                wheel.Changing += (hue, amount, gesture) => SetEffectParams(clip.Id, "color_wheels", gesture, $"{label} colour", (key + "Hue", hue), (key + "Amount", amount));
+                cell.Children.Add(wheel);
+                cell.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = Ui.B(Ui.TextDim), HorizontalAlignment = HorizontalAlignment.Center });
+                Grid.SetColumn(cell, i);
+                wheelRow.Children.Add(cell);
+            }
+            b.Children.Add(wheelRow);
+            Slider(b, clip, locked, "color_wheels", wheels, "liftLuma");
+            Slider(b, clip, locked, "color_wheels", wheels, "gammaLuma");
+            Slider(b, clip, locked, "color_wheels", wheels, "gainLuma");
+        });
+
+        AddSection("hsl", "HSL Secondary", "Changes one range of hues only. Selection is by hue with a soft edge; there is no luminance key or spatial mask in this section.", (clip, locked, ["hsl_secondary"]), b =>
+        {
+            InstanceChooser(b, clip, "hsl_secondary", "HSL Secondary");
+            var hsl = Pick(clip, "hsl_secondary");
+            Group(b, "Select");
+            foreach (var p in new[] { "hue", "range", "softness", "minSat" }) Slider(b, clip, locked, "hsl_secondary", hsl, p);
+            Group(b, "Correct");
+            foreach (var p in new[] { "hueShift", "saturation", "lightness" }) Slider(b, clip, locked, "hsl_secondary", hsl, p);
+        });
+
+        AddSection("looks", "Creative Looks", "Finished starting points. A look sets Basic Correction and Curves values; everything stays editable.", null, b =>
+        {
+            var looks = new WrapPanel();
+            foreach (var look in AutoColor.Looks)
+            {
+                var button = new Button { Content = look.Label, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 5), FontSize = 12, IsEnabled = !locked };
+                ToolTip.SetTip(button, "Hover to preview in the monitor (nothing changes); click to apply. Sets the Basic Correction and Curves values of this clip in place: other effects, the stack order and animated values are kept.");
+                button.PointerEntered += (_, _) => PreviewRequested?.Invoke(p => WithLook(p, clip.Id, look.Id), $"Look: {look.Label}");
+                button.PointerExited += (_, _) => PreviewRequested?.Invoke(null, null);
+                button.Click += (_, _) => { PreviewRequested?.Invoke(null, null); ApplyLook(clip.Id, look.Id); };
+                looks.Children.Add(button);
+            }
+            b.Children.Add(looks);
+        });
+
+        AddSection("vignette", "Vignette", "Darkens the clip towards its edges (applied to the clip picture, before its transform).", (clip, locked, ["vignette"]), b =>
+        {
+            InstanceChooser(b, clip, "vignette", "Vignette");
+            var fx = Pick(clip, "vignette");
+            if (fx is null)
+            {
+                // Vignette's defaults are visible (50 % amount), so it is added explicitly rather than on a first slider touch.
+                var add = new Button { Content = "+ Add vignette", IsEnabled = !locked, Margin = new Thickness(0, 4, 0, 0) };
+                ToolTip.SetTip(add, "Adds a Vignette effect (amount 50 %) at the end of this clip's effect stack.");
+                add.Click += (_, _) => Execute("Add vignette", new AddEffect(clip.Id, "vignette"));
+                b.Children.Add(add);
+                return;
+            }
+            foreach (var p in new[] { "amount", "size", "softness" }) Slider(b, clip, locked, "vignette", fx, p);
+        });
+
+        var resetAll = new Button { Content = "Reset all sections", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0), IsEnabled = !locked };
+        ToolTip.SetTip(resetAll, "Sets every non-animated value of this clip's colour effects (shown above) to its default. Effects stay in the stack; animated values keep their keyframes; Sky Replace and other effects are not touched.");
+        resetAll.Click += (_, _) => Reset(clip.Id, GradeTypes, "Reset colour");
+        _stack.Children.Add(resetAll);
+        _stack.Children.Add(new TextBlock
+        {
+            Text = "Working space: 8-bit, display-referred (gamma-encoded BT.709 R′G′B′), applied to the clip picture before its transform — identical in preview and export. Not scene-linear or HDR. Sky Replace lives in Effects › Light.",
+            FontSize = 11, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0),
         });
         Offset = offset;
     }
 
-    private void Section(string text) => _stack.Children.Add(new TextBlock
-    {
-        Text = text.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeight.SemiBold, LetterSpacing = 1.1, Foreground = Ui.B(Ui.Accent), Margin = new Thickness(0, 12, 0, 2),
-    });
+    // ---- sections ------------------------------------------------------------------------------------------
 
-    private void Slider(Clip clip, bool locked, string type, Effect? fx, string param)
+    /// <summary>A collapsible section; <paramref name="effects"/> enables Bypass and Reset for those effect types.</summary>
+    private void AddSection(string key, string title, string tip, (Clip Clip, bool Locked, string[] Types)? effects, Action<StackPanel> build)
     {
-        var def = EffectCatalog.Find(type)!.Param(param)!;
-        var rel = Math.Clamp(_playhead - clip.Start, 0, clip.Length - 1);
-        var value = fx?.Params.GetValueOrDefault(param);
-        var scrub = new ScrubNumber(def.Label, value?.At(rel) ?? def.Default, def.Min, def.Max, def.Step, def.Default, def.Unit, value?.IsAnimated == true, false, !locked);
-        _scrubs.Add(scrub);
-        scrub.GestureEnded += () => { if (_pending) Dispatcher.UIThread.Post(Rebuild); };
-        scrub.Changing += (v, gesture) =>
+        var collapsed = Collapsed.GetValueOrDefault(key);
+        var header = new DockPanel { Margin = new Thickness(0, 10, 0, 2), Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand) };
+        var chevron = new TextBlock { Text = collapsed ? "▸" : "▾", FontSize = 12, Width = 14, Foreground = Ui.B(Ui.TextDim), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(chevron, Dock.Left);
+        header.Children.Add(chevron);
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        DockPanel.SetDock(tools, Dock.Right);
+        var present = effects is { } fx ? fx.Types.Select(t => Pick(fx.Clip, t)).OfType<Effect>().ToList() : [];
+        if (effects is { } e && present.Count > 0)
         {
-            var current = _session.Project.ActiveSequence.FindClip(clip.Id)?.Clip;
-            if (current is null) return;
-            var effect = current.Effects.FirstOrDefault(e => e.Type == type);
-            if (effect is null)
+            var bypassed = present.All(x => !x.Enabled);
+            var bypass = new Avalonia.Controls.Primitives.ToggleButton { Content = "Bypass", IsChecked = bypassed, FontSize = 11, Height = 22, Padding = new Thickness(6, 0), IsEnabled = !e.Locked, VerticalContentAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(bypass, "Turn this section's effects off without losing their values or keyframes (same as the switch in Effect Controls).");
+            bypass.IsCheckedChanged += (_, _) =>
             {
-                // First touch adds the effect; the add and this drag are one undo step.
-                var add = _session.Engine.Execute(new EditRequest { Label = $"Change {def.Label}", Commands = [new AddEffect(clip.Id, type)], MergeKey = gesture });
-                if (!add.Success) { ErrorRaised?.Invoke(add.ErrorSummary); return; }
-                effect = _session.Project.ActiveSequence.FindClip(clip.Id)!.Value.Clip.Effects.First(e => e.Type == type);
-            }
-            var animated = effect.Params.GetValueOrDefault(param)?.IsAnimated == true;
-            var r = _session.Execute(new EditRequest
-            {
-                Label = $"Change {def.Label}",
-                Commands = [new SetParam(clip.Id, $"effect.{effect.Id}.{param}", v, animated ? Math.Clamp(_playhead - current.Start, 0, current.Length - 1) : null)],
-                MergeKey = gesture,
-            });
-            if (!r.Success) ErrorRaised?.Invoke(r.ErrorSummary);
+                var off = bypass.IsChecked == true;
+                Execute(off ? $"Bypass {title}" : $"Enable {title}", [.. present.Select(x => (EditCommand)new SetEffectEnabled(e.Clip.Id, x.Id, !off))]);
+            };
+            tools.Children.Add(bypass);
+            var reset = new Button { Content = "Reset", FontSize = 11, Height = 22, Padding = new Thickness(6, 0), IsEnabled = !e.Locked, VerticalContentAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(reset, "Non-animated values back to their defaults; animated values keep their keyframes; the effects stay in the stack.");
+            reset.Click += (_, _) => Reset(e.Clip.Id, e.Types, $"Reset {title}");
+            tools.Children.Add(reset);
+            if (bypassed) title += "  (bypassed)";
+        }
+        header.Children.Add(tools);
+        var label = new TextBlock { Text = title.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeight.SemiBold, LetterSpacing = 1.1, Foreground = Ui.B(Ui.Accent), VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(label);
+        ToolTip.SetTip(label, tip);
+        var body = new StackPanel { Spacing = 2, IsVisible = !collapsed, Margin = new Thickness(0, 0, 0, 4) };
+        header.PointerPressed += (_, ev) =>
+        {
+            if (ev.Source is Visual v && v.FindAncestorOfType<Button>(true) is not null) return; // Reset / Bypass clicks
+            if (ev.Source is Visual v2 && v2.FindAncestorOfType<Avalonia.Controls.Primitives.ToggleButton>(true) is not null) return;
+            var now = !body.IsVisible;
+            body.IsVisible = now;
+            Collapsed[key] = !now;
+            chevron.Text = now ? "▾" : "▸";
         };
-        _stack.Children.Add(scrub);
+        _stack.Children.Add(header);
+        _stack.Children.Add(new Border { Height = 1, Background = Ui.B(Ui.Border), Margin = new Thickness(0, 0, 0, 4) });
+        build(body);
+        _stack.Children.Add(body);
     }
 
-    /// <summary>Sets several parameters of the clip's first effect of <paramref name="type"/>, adding it if needed; one gesture = one undo step.</summary>
+    private static void Group(StackPanel body, string text) => body.Children.Add(new TextBlock
+    {
+        Text = text, FontSize = 11, Foreground = Ui.B(Ui.TextDim), Margin = new Thickness(0, 6, 0, 1), FontWeight = FontWeight.SemiBold,
+    });
+
+    private static void Hint(StackPanel body, string text) => body.Children.Add(new TextBlock { Text = text, FontSize = 11, Foreground = Ui.B(Ui.TextDim), TextWrapping = TextWrapping.Wrap });
+
+    /// <summary>When the clip has several effects of a type, a selector chooses which one this section edits.</summary>
+    private void InstanceChooser(StackPanel body, Clip clip, string type, string label)
+    {
+        var all = clip.Effects.Select((e, i) => (e, i)).Where(x => x.e.Type == type).ToList();
+        if (all.Count < 2) return;
+        var current = Pick(clip, type);
+        var box = new ComboBox { FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 2, 0, 2) };
+        box.ItemsSource = all.Select((x, n) => $"Editing {label} {n + 1} of {all.Count} (stack position {x.i + 1}){(x.e.Enabled ? "" : ", off")}").ToList();
+        box.SelectedIndex = all.FindIndex(x => x.e.Id == current?.Id);
+        ToolTip.SetTip(box, $"This clip has {all.Count} {label} effects; the controls below edit the selected one.");
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedIndex < 0) return;
+            _instance[(clip.Id, type)] = all[box.SelectedIndex].e.Id;
+            Dispatcher.UIThread.Post(Rebuild);
+        };
+        body.Children.Add(box);
+    }
+
+    /// <summary>The effect instance a section edits: the chosen one, else the first of that type.</summary>
+    internal Effect? Pick(Clip clip, string type)
+    {
+        if (_instance.TryGetValue((clip.Id, type), out var id) && clip.Effects.FirstOrDefault(e => e.Id == id && e.Type == type) is { } chosen) return chosen;
+        return clip.Effects.FirstOrDefault(e => e.Type == type);
+    }
+
+    private long Rel(Clip clip) => Math.Clamp(_playhead - clip.Start, 0, clip.Length - 1);
+
+    private void Slider(StackPanel body, Clip clip, bool locked, string type, Effect? fx, string param)
+    {
+        var def = EffectCatalog.Find(type)!.Param(param)!;
+        var rel = Rel(clip);
+        var value = fx?.Params.GetValueOrDefault(param);
+        var hasKeyHere = value?.Keys.Any(k => k.Frame == rel) == true;
+        var scrub = new ScrubNumber(def.Label, value?.At(rel) ?? def.Default, def.Min, def.Max, def.Step, def.Default, def.Unit, value?.IsAnimated == true, hasKeyHere, !locked && fx?.Enabled != false);
+        if (Tips.TryGetValue($"{type}.{param}", out var tip)) ToolTip.SetTip(scrub, tip);
+        _scrubs.Add(scrub);
+        scrub.GestureEnded += () => { if (_pending) Dispatcher.UIThread.Post(Rebuild); };
+        scrub.Changing += (v, gesture) => SetEffectParams(clip.Id, type, gesture, def.Label, (param, v));
+        // Keyframe button: start animating (key at the playhead), add/remove a key here; right-click stops animating.
+        scrub.KeyToggled += () =>
+        {
+            var gesture = Guid.NewGuid().ToString("N");
+            if (Ensure(clip.Id, type, gesture, def.Label) is not { } effect) return;
+            var path = $"effect.{effect.Id}.{param}";
+            var current = _session.Project.ActiveSequence.FindClip(clip.Id)!.Value.Clip;
+            var r = Rel(current);
+            var v = effect.Params.GetValueOrDefault(param) ?? new AnimatedValue(def.Default);
+            EditCommand cmd = !v.IsAnimated ? new SetKeyframe(clip.Id, path, r, v.At(r))
+                : v.Keys.Any(k => k.Frame == r) ? new RemoveKeyframe(clip.Id, path, r)
+                : new SetKeyframe(clip.Id, path, r, v.At(r), v.Keys.LastOrDefault(k => k.Frame <= r)?.Easing ?? Easing.Linear);
+            Run(new EditRequest { Label = $"Keyframe {def.Label}", Commands = [cmd], MergeKey = gesture });
+        };
+        scrub.KeyCleared += () =>
+        {
+            if (fx is null) return;
+            Execute($"Stop animating {def.Label}", new ClearKeyframes(clip.Id, $"effect.{fx.Id}.{param}", rel));
+        };
+        scrub.KeyStep += dir =>
+        {
+            if (value is null) return;
+            var target = dir < 0 ? value.Keys.LastOrDefault(k => k.Frame < rel) : value.Keys.FirstOrDefault(k => k.Frame > rel);
+            if (target is not null) SeekRequested?.Invoke(clip.Start + Math.Clamp(target.Frame, 0, clip.Length - 1));
+        };
+        body.Children.Add(scrub);
+    }
+
+    /// <summary>The section's effect instance, appended to the stack (as part of <paramref name="gesture"/>) when missing.</summary>
+    private Effect? Ensure(string clipId, string type, string gesture, string label)
+    {
+        if (_session.Project.ActiveSequence.FindClip(clipId)?.Clip is not { } current) return null;
+        if (Pick(current, type) is { } existing) return existing;
+        var add = _session.Engine.Execute(new EditRequest { Label = $"Change {label}", Commands = [new AddEffect(clipId, type)], MergeKey = gesture });
+        if (!add.Success) { ErrorRaised?.Invoke(add.ErrorSummary); return null; }
+        var created = _session.Project.ActiveSequence.FindClip(clipId)!.Value.Clip.Effects.Last(e => e.Type == type);
+        _instance[(clipId, type)] = created.Id;
+        return created;
+    }
+
+    /// <summary>Sets parameters of the section's effect instance (adding it if needed); one gesture = one undo step.</summary>
     private void SetEffectParams(string clipId, string type, string gesture, string label, params (string Name, double Value)[] values)
     {
-        var current = _session.Project.ActiveSequence.FindClip(clipId)?.Clip;
-        if (current is null) return;
-        var effect = current.Effects.FirstOrDefault(e => e.Type == type);
-        if (effect is null)
-        {
-            var add = _session.Engine.Execute(new EditRequest { Label = $"Change {label}", Commands = [new AddEffect(clipId, type)], MergeKey = gesture });
-            if (!add.Success) { ErrorRaised?.Invoke(add.ErrorSummary); return; }
-            effect = _session.Project.ActiveSequence.FindClip(clipId)!.Value.Clip.Effects.First(e => e.Type == type);
-        }
-        var rel = Math.Clamp(_playhead - current.Start, 0, current.Length - 1);
+        if (Ensure(clipId, type, gesture, label) is not { } effect) return;
+        var current = _session.Project.ActiveSequence.FindClip(clipId)!.Value.Clip;
+        var rel = Rel(current);
         var cmds = values.Select(v => (EditCommand)new SetParam(clipId, $"effect.{effect.Id}.{v.Name}", v.Value, effect.Params.GetValueOrDefault(v.Name)?.IsAnimated == true ? rel : null)).ToArray();
-        var r = _session.Execute(new EditRequest { Label = $"Change {label}", Commands = cmds, MergeKey = gesture });
+        Run(new EditRequest { Label = $"Change {label}", Commands = cmds, MergeKey = gesture });
+    }
+
+    /// <summary>Commands that reset the non-animated parameters of the given effects; counts animated ones that are kept.</summary>
+    internal static List<EditCommand> ResetCommands(Clip clip, IEnumerable<Effect> effects, out int keptAnimated)
+    {
+        var cmds = new List<EditCommand>();
+        keptAnimated = 0;
+        foreach (var fx in effects)
+            foreach (var p in EffectCatalog.Find(fx.Type)!.Params)
+            {
+                var v = fx.Params.GetValueOrDefault(p.Name);
+                if (v is null) continue;
+                if (v.IsAnimated) { keptAnimated++; continue; }
+                if (Math.Abs(v.Value - p.Default) > 1e-12) cmds.Add(new SetParam(clip.Id, $"effect.{fx.Id}.{p.Name}", p.Default));
+            }
+        return cmds;
+    }
+
+    private void Reset(string clipId, IEnumerable<string> types, string label)
+    {
+        if (_session.Project.ActiveSequence.FindClip(clipId)?.Clip is not { } clip) return;
+        var effects = types.Select(t => Pick(clip, t)).OfType<Effect>();
+        var cmds = ResetCommands(clip, effects, out var kept);
+        var note = kept > 0 ? $" ({kept} animated value{(kept == 1 ? "" : "s")} kept — clear their keyframes in Effect Controls to reset them)" : "";
+        if (cmds.Count == 0) { StatusRaised?.Invoke($"Nothing to reset{note}."); return; }
+        var r = _session.Engine.Execute(label, [.. cmds]);
+        if (!r.Success) ErrorRaised?.Invoke($"{label} failed: {r.ErrorSummary}");
+        else StatusRaised?.Invoke(label + note + ".");
+    }
+
+    private void Run(EditRequest request)
+    {
+        var r = _session.Execute(request);
         if (!r.Success) ErrorRaised?.Invoke(r.ErrorSummary);
     }
 
@@ -276,6 +499,62 @@ public sealed class ColorPanel : ScrollViewer
         if (!r.Success) ErrorRaised?.Invoke($"{label} failed: {r.ErrorSummary}");
         else StatusRaised?.Invoke(label);
     }
+
+    // ---- looks ---------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A look applied in place: every non-animated Color Correction / Curves parameter becomes the look's value (or the
+    /// default when the look does not set it). A missing effect is added at the end of the stack only when the look
+    /// needs it. Animated parameters, other effects and the stack order are untouched.
+    /// </summary>
+    internal List<EditCommand> LookCommands(Clip clip, string lookId, out Clip result)
+    {
+        var look = AutoColor.Looks.First(l => l.Id == lookId);
+        var cmds = new List<EditCommand>();
+        result = clip;
+        foreach (var (type, values) in new[] { ("color", look.Color), ("curves", look.Curves) })
+        {
+            var def = EffectCatalog.Find(type)!;
+            var wanted = def.Params.ToDictionary(p => p.Name, p => values.FirstOrDefault(v => v.Param == p.Name) is { Param: not null } hit ? hit.Value : p.Default);
+            var fx = Pick(result, type);
+            if (fx is null)
+            {
+                if (values.Length == 0) continue; // nothing to set and nothing to reset
+                var created = WithValues(EffectCatalog.Create(type), values);
+                cmds.Add(new PasteEffects(clip.Id, [created]));
+                result = result with { Effects = result.Effects.Add(created) };
+                continue;
+            }
+            var updated = fx;
+            foreach (var (param, target) in wanted)
+            {
+                var v = fx.Params.GetValueOrDefault(param);
+                if (v?.IsAnimated == true) continue;
+                if (Math.Abs((v?.Value ?? def.Param(param)!.Default) - target) < 1e-12) continue;
+                cmds.Add(new SetParam(clip.Id, $"effect.{fx.Id}.{param}", target));
+                updated = updated with { Params = updated.Params.SetItem(param, new AnimatedValue(target)) };
+            }
+            result = result with { Effects = result.Effects.Replace(fx, updated) };
+        }
+        return cmds;
+    }
+
+    private Project WithLook(Project p, string clipId, string lookId) =>
+        ReplaceClip(p, clipId, c => { LookCommands(c, lookId, out var result); return result; });
+
+    private void ApplyLook(string clipId, string lookId)
+    {
+        var look = AutoColor.Looks.First(l => l.Id == lookId);
+        if (_session.Project.ActiveSequence.FindClip(clipId)?.Clip is not { } clip) return;
+        var cmds = LookCommands(clip, lookId, out _);
+        if (cmds.Count == 0) { StatusRaised?.Invoke($"Look: {look.Label} is already applied."); return; }
+        Execute($"Look: {look.Label}", [.. cmds]);
+    }
+
+    internal void ApplyLookForTest(string clipId, string lookId) => ApplyLook(clipId, lookId);
+    internal void ResetForTest(string clipId, string[] types) => Reset(clipId, types, "Reset");
+
+    // ---- helpers kept for the Auto colour measurement (its button was removed on the owner's request) -------
 
     /// <summary>Commands that make the clip's Color Correction (and Curves) equal to the given values; other parameters reset.</summary>
     /// <param name="curves">Curves values to set; null leaves the clip's Curves alone.</param>
@@ -309,19 +588,6 @@ public sealed class ColorPanel : ScrollViewer
         if (s.FindClip(clipId) is not { } h) return p;
         var t = s.Tracks.First(x => x.Id == h.Track.Id);
         return p with { Sequences = p.Sequences.Replace(s, s with { Tracks = s.Tracks.Replace(t, t with { Clips = t.Clips.Replace(h.Clip, change(h.Clip)) }) }) };
-    }
-
-    private static Project WithLook(Project p, string clipId, string lookId)
-    {
-        var look = AutoColor.Looks.First(l => l.Id == lookId);
-        return ReplaceClip(p, clipId, c => { SetColor(c, look.Color, look.Curves, out var result); return result; });
-    }
-
-    private void ApplyLook(string clipId, string lookId)
-    {
-        var look = AutoColor.Looks.First(l => l.Id == lookId);
-        if (_session.Project.ActiveSequence.FindClip(clipId)?.Clip is not { } clip) return;
-        Execute($"Look: {look.Label}", [.. SetColor(clip, look.Color, look.Curves, out _)]);
     }
 
     internal async Task<AutoColorResult?> AutoAsync(string clipId)

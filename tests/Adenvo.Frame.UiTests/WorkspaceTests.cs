@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Controls;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using ScrubNumber = Adenvo.Frame.App.Controls.ScrubNumber;
 
 [assembly: AvaloniaTestApplication(typeof(Adenvo.Frame.UiTests.TestAppBuilder))]
 
@@ -264,7 +265,14 @@ public sealed class WorkspaceTests : IDisposable
         var shots = Environment.GetEnvironmentVariable("ADENVO_SCREENSHOT_DIR");
         w.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.Control);
         Dispatcher.UIThread.RunJobs();
-        if (!string.IsNullOrEmpty(shots)) w.CaptureRenderedFrame()!.Save(Path.Combine(shots, "home.png"));
+        if (!string.IsNullOrEmpty(shots))
+        {
+            // The headless renderer only has a frame after it has rendered the new tab; wait for it (screenshot-only path).
+            Avalonia.Media.Imaging.WriteableBitmap? frame = null;
+            for (var i = 0; i < 50 && (frame = w.CaptureRenderedFrame()) is null; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(30); }
+            Assert.NotNull(frame);
+            frame!.Save(Path.Combine(shots, "home.png"));
+        }
         w.DiscardAndClose();
     }
 
@@ -1231,6 +1239,115 @@ public sealed class WorkspaceTests : IDisposable
         viewer.ShowTransparency = false;
         Pump(() => !viewer.IsRendering);
         Assert.Equal(Avalonia.Platform.AlphaFormat.Opaque, Assert.IsType<Avalonia.Media.Imaging.WriteableBitmap>(viewer.DisplayedImage).AlphaFormat);
+        w.DiscardAndClose();
+    }
+
+    [AvaloniaFact]
+    public void Color_panel_sections_edit_in_place_reset_bypass_and_looks_keep_keyframes_and_order()
+    {
+        var w = ShowWindow();
+        Import(w, MakeClip());
+        w.PlaceMediaAtPlayhead(w.Session!.Project.Media[0].Id);
+        var clip = w.Timeline.SelectedClipId!;
+        var editor = w.ActiveEditor!;
+        var e = w.Session.Engine;
+        Adenvo.Frame.Core.Model.Clip C() => w.Session.Project.ActiveSequence.FindClip(clip)!.Value.Clip;
+        // Existing stack: blur, Color Correction (animated exposure, constant contrast), Curves.
+        Assert.True(e.Execute("Stack", [new AddEffect(clip, "gaussian_blur"), new AddEffect(clip, "color"), new AddEffect(clip, "curves")]).Success);
+        var colorId = C().Effects.Single(x => x.Type == "color").Id;
+        Assert.True(e.Execute("Grade", [new SetKeyframe(clip, $"effect.{colorId}.exposure", 0, 0.5), new SetKeyframe(clip, $"effect.{colorId}.exposure", 40, -0.5), new SetParam(clip, $"effect.{colorId}.contrast", 25)]).Success);
+        var order = C().Effects.Select(x => x.Id).ToList();
+        w.Timeline.Select(clip);
+        w.Timeline.SetPlayhead(10);
+        editor.ShowRightTab("Color");
+        Dispatcher.UIThread.RunJobs();
+        var panel = editor.ColorTab;
+        panel.Rebuild();
+        Dispatcher.UIThread.RunJobs();
+
+        // Sections are there; Sky Replace is not part of the Color tab any more.
+        var texts = panel.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToList();
+        foreach (var section in new[] { "SCOPES", "BASIC CORRECTION", "CURVES", "COLOR WHEELS", "HSL SECONDARY", "CREATIVE LOOKS", "VIGNETTE" })
+            Assert.Contains(texts, t => t.StartsWith(section));
+        Assert.DoesNotContain(texts, t => t.Contains("SKY", StringComparison.OrdinalIgnoreCase) && t.StartsWith("SKY"));
+
+        // A slider drag edits the existing instance in place: one undo step, no new effect, order kept.
+        ScrubNumber Scrub(string label) => panel.GetVisualDescendants().OfType<ScrubNumber>().First(x => x.Label == label);
+        var before = e.Revision;
+        Scrub("Saturation").SetForTest(130, newGesture: true);
+        Scrub("Saturation").SetForTest(140);
+        Assert.Equal(140, C().Effects.Single(x => x.Type == "color").Params["saturation"].Value);
+        Assert.Equal(order, C().Effects.Select(x => x.Id).ToList());
+        Assert.True(e.Undo().Success);
+        Assert.Equal(100, C().Effects.Single(x => x.Type == "color").Params.GetValueOrDefault("saturation")?.Value ?? 100);
+
+        // First touch of Shadows adds Shadows / Highlights at the end, in the same undo step as the change.
+        panel.Rebuild(); Dispatcher.UIThread.RunJobs();
+        Scrub("Shadows").SetForTest(30, newGesture: true);
+        Assert.Equal("shadows_highlights", C().Effects.Last().Type);
+        Assert.Equal(order, C().Effects.Take(3).Select(x => x.Id).ToList());
+        Assert.True(e.Undo().Success);
+        Assert.DoesNotContain(C().Effects, x => x.Type == "shadows_highlights");
+
+        // A look sets values in place: stack order and ids kept, animated exposure kept, contrast set, curves set.
+        panel.ApplyLookForTest(clip, "punchy");
+        Assert.Equal(order, C().Effects.Select(x => x.Id).ToList());
+        var color = C().Effects.Single(x => x.Type == "color");
+        Assert.True(color.Params["exposure"].IsAnimated);
+        Assert.Equal(2, color.Params["exposure"].Keys.Count);
+        Assert.Equal(30, color.Params["contrast"].Value);
+        Assert.Equal(135, color.Params["saturation"].Value);
+        Assert.Equal(21, C().Effects.Single(x => x.Type == "curves").Params["rgb25"].Value);
+        Assert.Equal("Look: Punchy", e.UndoLabel);
+
+        // Section reset: non-animated values to defaults, animated exposure keeps its keys, effects stay.
+        panel.ResetForTest(clip, ["color"]);
+        color = C().Effects.Single(x => x.Type == "color");
+        Assert.Equal(0, color.Params["contrast"].Value);
+        Assert.Equal(100, color.Params["saturation"].Value);
+        Assert.Equal(2, color.Params["exposure"].Keys.Count);
+        Assert.Equal(order, C().Effects.Select(x => x.Id).ToList());
+
+        // Bypass via the section header toggle: the effect turns off, values and keys stay.
+        panel.Rebuild(); Dispatcher.UIThread.RunJobs();
+        var bypass = panel.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().First(b => (b.Content as string) == "Bypass");
+        bypass.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(C().Effects.Single(x => x.Type == "color").Enabled);
+        Assert.Equal(2, C().Effects.Single(x => x.Type == "color").Params["exposure"].Keys.Count);
+        Assert.True(e.Undo().Success);
+        Assert.True(C().Effects.Single(x => x.Type == "color").Enabled);
+
+        // Keyframe button on a non-animated control starts animating at the playhead (previously it did nothing).
+        panel.Rebuild(); Dispatcher.UIThread.RunJobs();
+        var tint = Scrub("Tint");
+        var keyButton = tint.GetVisualDescendants().OfType<Button>().First();
+        keyButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Assert.True(C().Effects.Single(x => x.Type == "color").Params["tint"].IsAnimated);
+        Assert.Equal(10, C().Effects.Single(x => x.Type == "color").Params["tint"].Keys.Single().Frame);
+
+        // Two Color Correction effects: the selector names the edited one; edits go only to that instance.
+        Assert.True(e.Execute("Second", [new AddEffect(clip, "color")]).Success);
+        panel.Rebuild(); Dispatcher.UIThread.RunJobs();
+        var chooser = panel.GetVisualDescendants().OfType<ComboBox>().First(b => b.Items.OfType<string>().Any(t => t.StartsWith("Editing Color Correction")));
+        chooser.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        panel.Rebuild(); Dispatcher.UIThread.RunJobs();
+        Scrub("Brightness").SetForTest(20, newGesture: true);
+        var colors = C().Effects.Where(x => x.Type == "color").ToList();
+        Assert.Equal(0, colors[0].Params.GetValueOrDefault("brightness")?.Value ?? 0);
+        Assert.Equal(20, colors[1].Params["brightness"].Value);
+
+        var shots = Environment.GetEnvironmentVariable("ADENVO_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(shots))
+            foreach (var (sw, sh) in new[] { (1366, 768), (1920, 1080) })
+            {
+                w.Width = sw; w.Height = sh;
+                Pump(() => !w.Viewer.IsRendering);
+                for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(30); }
+                w.CaptureRenderedFrame()!.Save(Path.Combine(shots, $"color-panel-{sw}x{sh}.png"));
+            }
+        editor.ShowRightTab("Effect Controls");
         w.DiscardAndClose();
     }
 

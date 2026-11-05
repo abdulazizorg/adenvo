@@ -126,6 +126,11 @@ public sealed class ScrubNumber : Grid
 
     private void NewGesture() => _gesture = Guid.NewGuid().ToString("N");
 
+    /// <summary>Test hook: the value a drag would produce; <paramref name="newGesture"/> starts a new undo step.</summary>
+    internal void SetForTest(double v, bool newGesture = false) { if (newGesture) NewGesture(); Set(v); }
+    internal void ResetForTest() { NewGesture(); Set(_default); }
+    internal string Label => _label.Text ?? "";
+
     private void Set(double v)
     {
         v = Math.Clamp(Math.Round(v / (_step * 0.1)) * (_step * 0.1), _min, _max);

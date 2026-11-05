@@ -203,7 +203,7 @@ public sealed class ViewerPanel : DockPanel
         _checker.IsCheckedChanged += (_, _) => { _frameBox.Background = _checker.IsChecked == true ? Checkerboard : Brushes.Black; Request(_frame); };
         _zoomBox.ItemsSource = ZoomLevels.Select(l => l.Label).ToList();
         _zoomBox.SelectedIndex = 0;
-        ToolTip.SetTip(_zoomBox, "Monitor zoom (view only). Fit = Ctrl+0, 100 % = Ctrl+1 (one sequence pixel per screen pixel). Ctrl + wheel zooms at the pointer; drag empty space or the middle button to pan.");
+        ToolTip.SetTip(_zoomBox, "Monitor zoom (view only): display geometry, not render resolution. 100 % = one sequence pixel per screen pixel. The preview image is rendered at most 1920 px wide (less at Half / Quarter quality), so on larger sequences 100 % shows an enlarged preview, not full-resolution pixels; the status line under the picture shows the rendered size. Fit = Ctrl+0, 100 % = Ctrl+1, Ctrl + wheel zooms at the pointer, drag empty space or the middle button to pan.");
         _zoomBox.SelectionChanged += (_, _) => { if (!_syncingZoom && _zoomBox.SelectedIndex >= 0) SetZoom(ZoomLevels[_zoomBox.SelectedIndex].Zoom); };
         var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         ToolTip.SetTip(_fit, "Fit the selected clip: whole picture visible, centred, stretch reset; rotation and anchor kept (one undo step)");

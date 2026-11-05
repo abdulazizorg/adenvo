@@ -263,6 +263,20 @@ repo), **Historical** (claimed in an earlier session, no retained result file), 
 | Existing handles and snapping under zoom | Preserved | Regression found and fixed during this increment: clipping the monitor area hid handles just outside the frame in Fit view (`Monitor_handles_move_and_scale_the_selected_clip` failed). The stage now clips only when zoomed. All 37 UI tests pass afterwards. Snapping threshold stays 8 screen pixels (divided by the view scale); Alt still disables it. |
 | Next slices (not done) | Planned | Crop handles, draggable anchor, grid overlay, multi-selection align/distribute, zoom-aware rendering of only the visible region. |
 
+## Increment 21 – Color workflow foundation (2026-11-05)
+
+| Area | Status | Evidence / gap |
+|---|---|---|
+| Current colour semantics recorded | Done | `docs/COLOR_PIPELINE.md` (8-bit, display-referred, effects in stack order before the transform, clamping after each effect, alpha handling, scope signal). No processing code changed, so old grades render as before; the documented formulas are pinned by `ColorTests.Color_correction_matrix_keeps_its_documented_display_referred_semantics`. |
+| Color tab reorganised into collapsible sections: Scopes, Basic Correction (Tone / White balance / Colour), Curves (new in this tab), Color Wheels, HSL Secondary (Select / Correct), Creative Looks, Vignette (new in this tab) | Done | Sky Replace removed from the Color tab (still in Effects › Light and Effect Controls). Auto Color stays removed. Locked tracks disable the controls and say so. |
+| Section Bypass and Reset; per-control reset; keyframe buttons | Done | Reset = non-animated values to defaults, animated values keep their keyframes (count reported), effects stay in the stack. Bypass = effect enable switch. The ◇ keyframe buttons in the Color tab previously did nothing; they now add/remove keys and step between keys. |
+| Edits in place | Done | Fixed: Looks used to delete and re-add Color Correction / Curves at the end of the stack (losing their keyframes and order) and "Reset color" deleted the effects including Sky Replace. Looks now set values in place (animated values kept); a missing effect is appended only when needed, in the same undo step as the edit. With several instances of one type a selector names the edited one (stack position). |
+| Scopes validated | Done | `ScopeMath` (shared by the scopes) tested on synthetic frames: luma/chroma coefficients, row mapping, histogram and clipping counts. Signal labelled: monitor frame, 8-bit full-range R′G′B′, BT.709; not export Y′CbCr, not linear, not HDR. |
+| Save/reopen, undo, preview vs export | Done | `ColorTests.A_full_grade_renders_identically_after_save_and_reopen_and_matches_export`: six colour effects; reopened render byte-identical; undo restores the ungraded pixel; exported and decoded centre pixel within ±6 code values of the preview (8-bit 4:2:0 limited-range round trip). UI test `Color_panel_sections_edit_in_place_reset_bypass_and_looks_keep_keyframes_and_order`. Screenshots at 1366×768 and 1920×1080 checked. |
+| Monitor tooltip | Done | The zoom control states that 100 % is display geometry, while the preview is rendered at most 1920 px wide. |
+| Not in this increment | Planned | Higher-precision / linear working space with versioned processing, LUTs, free-position and hue curves, HSL qualification by saturation/luminance with matte view, shot matching, colour management/HDR. Monitor backlog: checkerboard during playback, runtime check at non-100 % Windows scaling, full-resolution inspection above 1920 px. |
+| Test run (this session) | Done | 107 engine + 38 UI tests pass. One UI run failed in `Home_lists_saved_projects…` because the screenshot-only path captured before the headless renderer had a frame (null); fixed by waiting for a frame, then the full suite passed. |
+
 ## Later increments (all Planned)
 
 Subtitles (SRT/VTT), audio mixer/meters/EQ/loudness, voice generation (TTS,
