@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Adenvo.Frame.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

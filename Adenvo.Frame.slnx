@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Adenvo.Frame.App/Adenvo.Frame.App.csproj" />
+    <Project Path="src/Adenvo.Frame.Core/Adenvo.Frame.Core.csproj" />
+    <Project Path="src/Adenvo.Frame.Media/Adenvo.Frame.Media.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Adenvo.Frame.Tests/Adenvo.Frame.Tests.csproj" />
+    <Project Path="tests/Adenvo.Frame.UiTests/Adenvo.Frame.UiTests.csproj" />
+  </Folder>
+</Solution>

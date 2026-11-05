@@ -1,0 +1,20 @@
+﻿bin/
+obj/
+*.user
+.vs/
+TestResults/
+dist/
+# Media, generated output, caches and local artefacts stay out of version control.
+Workspace/
+*.lnk
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.adenvo
+*.afproj
+*.autosave
+*.bak
+docs/screenshots/
+docs/screens*/
+*.log

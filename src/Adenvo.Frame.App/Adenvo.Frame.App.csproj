@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Adenvo.Frame.App</RootNamespace>
+    <AssemblyName>AdenvoFrame</AssemblyName>
+    <ApplicationIcon>Assets\adenvo-frame.ico</ApplicationIcon>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Controls.ColorPicker" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Adenvo.Frame.UiTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Adenvo.Frame.Core\Adenvo.Frame.Core.csproj" />
+    <ProjectReference Include="..\Adenvo.Frame.Media\Adenvo.Frame.Media.csproj" />
+  </ItemGroup>
+</Project>
