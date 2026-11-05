@@ -6,7 +6,29 @@ using Adenvo.Frame.Media.Ffmpeg;
 
 namespace Adenvo.Frame.Media.Render;
 
-public sealed record RenderedFrame(long Frame, int Width, int Height, byte[] Rgba);
+/// <param name="Transparent">
+/// False (export, playback): composited on opaque black, alpha is 255 everywhere.
+/// True (viewer checkerboard): composited on transparent, RGBA is straight (unpremultiplied) alpha; drawing it over
+/// black gives the same picture as the opaque render (source-over is associative), within 8-bit rounding.
+/// </param>
+public sealed record RenderedFrame(long Frame, int Width, int Height, byte[] Rgba, bool Transparent = false)
+{
+    /// <summary>The picture over opaque black (what export produces); returns this frame when it is already opaque.</summary>
+    public RenderedFrame OverBlack()
+    {
+        if (!Transparent) return this;
+        var o = new byte[Rgba.Length];
+        for (var i = 0; i < o.Length; i += 4)
+        {
+            var a = Rgba[i + 3];
+            o[i] = (byte)((Rgba[i] * a + 127) / 255);
+            o[i + 1] = (byte)((Rgba[i + 1] * a + 127) / 255);
+            o[i + 2] = (byte)((Rgba[i + 2] * a + 127) / 255);
+            o[i + 3] = 255;
+        }
+        return this with { Rgba = o, Transparent = false };
+    }
+}
 
 /// <summary>
 /// Renders one exact sequence frame through the shared <see cref="Compositor"/> (same path as playback and
@@ -18,12 +40,13 @@ public sealed class FrameRenderer(FfmpegTools tools, int cacheCapacity = 48)
     private readonly LinkedList<(string Key, RenderedFrame Frame)> _lru = new();
     private readonly object _gate = new();
 
-    public async Task<RenderedFrame> RenderAsync(Project project, Sequence seq, long frame, int width, int height, CancellationToken ct = default)
+    /// <param name="transparent">Composite on transparent instead of black (viewer checkerboard only; export never sets it).</param>
+    public async Task<RenderedFrame> RenderAsync(Project project, Sequence seq, long frame, int width, int height, CancellationToken ct = default, bool transparent = false)
     {
         width = Math.Max(2, width & ~1);
         height = Math.Max(2, height & ~1);
         var plans = FramePlanner.Plan(project, seq, frame);
-        var key = Key(project, seq, frame, width, height, plans);
+        var key = (transparent ? "T|" : "") + Key(project, seq, frame, width, height, plans);
         lock (_gate)
         {
             for (var n = _lru.First; n is not null; n = n.Next)
@@ -52,7 +75,7 @@ public sealed class FrameRenderer(FfmpegTools tools, int cacheCapacity = 48)
         }).ToList();
         var layers = await Task.WhenAll(decodes).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        var result = await Task.Run(() => Compositor.Compose(seq, frame, width, height, plans.Zip(layers).ToList()), ct).ConfigureAwait(false);
+        var result = await Task.Run(() => Compositor.Compose(seq, frame, width, height, plans.Zip(layers).ToList(), transparent), ct).ConfigureAwait(false);
         lock (_gate)
         {
             _lru.AddFirst((key, result));

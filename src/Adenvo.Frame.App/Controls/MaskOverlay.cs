@@ -144,6 +144,13 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         if (_clipId is null || seq.FindClip(_clipId) is not { } hit || hit.Track.Kind != TrackKind.Video) return null;
         var clip = hit.Clip;
         if (_frame < clip.Start || _frame >= clip.End) return null;
+        return PictureSize(clip) is { } size ? (clip, _frame - clip.Start, size) : null;
+    }
+
+    /// <summary>The clip's untransformed picture in sequence pixels: the decoder's fitted size, or the title/shape layer.</summary>
+    internal Size? PictureSize(Clip clip)
+    {
+        var seq = _session.Project.ActiveSequence;
         if (clip.IsTitle)
         {
             var key = System.Text.Json.JsonSerializer.Serialize(clip.Title) + seq.Width;
@@ -152,11 +159,42 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
                 var layer = TitleRenderer.Render(clip, seq, seq.Width);
                 _titleSizes[key] = size = new Size(layer.Size.Width, layer.Size.Height);
             }
-            return (clip, _frame - clip.Start, size);
+            return size;
         }
         if (_session.Project.FindMedia(clip.MediaId) is not { HasVideo: true } media) return null;
         var fit = FitSize.For(media, seq.Width, seq.Height);
-        return (clip, _frame - clip.Start, new Size(fit.Width, fit.Height));
+        return new Size(fit.Width, fit.Height);
+    }
+
+    /// <summary>
+    /// Fit (whole picture visible) or Fill (frame covered) for a clip, see <see cref="TransformFit"/>: rotation and anchor
+    /// kept, stretch reset, centred. One undo step; animated properties get a keyframe at the playhead (as monitor drags do).
+    /// </summary>
+    internal EditResult? FitClip(string clipId, long playhead, bool fill)
+    {
+        var seq = _session.Project.ActiveSequence;
+        if (seq.FindClip(clipId) is not { } hit || hit.Track.Kind != TrackKind.Video) { ErrorRaised?.Invoke("Select a video clip, title or shape first."); return null; }
+        var clip = hit.Clip;
+        if (PictureSize(clip) is not { } size) { ErrorRaised?.Invoke("This clip has no picture to fit."); return null; }
+        var rel = Math.Clamp(playhead - clip.Start, 0, clip.Length - 1);
+        var t = clip.Transform;
+        var (scale, px, py) = TransformFit.Compute(size.Width, size.Height, seq.Width, seq.Height, t.Rotation.At(rel), t.AnchorX.At(rel), t.AnchorY.At(rel), fill);
+        long? At(AnimatedValue v) => v.IsAnimated ? rel : null;
+        var r = _session.Execute(new EditRequest
+        {
+            Label = fill ? "Fill frame" : "Fit to frame",
+            Commands =
+            [
+                new SetParam(clip.Id, "transform.scale", Math.Round(scale, 2), At(t.Scale)),
+                new SetParam(clip.Id, "transform.scaleWidth", 100, At(t.ScaleWidth)),
+                new SetParam(clip.Id, "transform.scaleHeight", 100, At(t.ScaleHeight)),
+                new SetParam(clip.Id, "transform.positionX", Math.Round(px, 2), At(t.PositionX)),
+                new SetParam(clip.Id, "transform.positionY", Math.Round(py, 2), At(t.PositionY)),
+            ],
+        });
+        if (!r.Success) ErrorRaised?.Invoke(r.ErrorSummary);
+        InvalidateVisual();
+        return r;
     }
 
     private double ViewScale => Math.Max(1e-6, Bounds.Width - 2 * Pad) / _session.Project.ActiveSequence.Width;

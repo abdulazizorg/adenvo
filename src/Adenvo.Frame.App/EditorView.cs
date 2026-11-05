@@ -262,7 +262,7 @@ public sealed class EditorView : UserControl
         _left.Items.Add(new TabItem { Header = "Sounds", Content = _sounds, FontSize = 12.5, MinHeight = 30, Padding = new Thickness(10, 0) });
         Place(Ui.PanelBox(_left), 0, 0);
         Place(Split(GridResizeDirection.Columns), 0, 1);
-        Place(Ui.PanelBox(_viewer, "Program"), 0, 2);
+        Place(Ui.PanelBox(_viewer, "Program", _viewer.HeaderTools), 0, 2);
         Place(Split(GridResizeDirection.Columns), 0, 3);
         // Right: Effect Controls (everything on the clip) and Color (light and colour in one place) as tabs.
         _right = new TabControl { Padding = new Thickness(0), Margin = new Thickness(0) };
@@ -1087,6 +1087,8 @@ public sealed class EditorView : UserControl
             {
                 Item("Bring forward (to the track above)", "Ctrl+OemCloseBrackets", () => Reorder(+1));
                 Item("Send backward (to the track below)", "Ctrl+OemOpenBrackets", () => Reorder(-1));
+                Item("Fit to frame", null, () => { _viewer.SetSelection(hit.Clip.Id); _viewer.FitSelected(false); });
+                Item("Fill frame", null, () => { _viewer.SetSelection(hit.Clip.Id); _viewer.FitSelected(true); });
                 menu.Items.Add(new Separator());
             }
             Item("Group", "Ctrl+G", () => GroupSelected(true), many);
@@ -1506,6 +1508,8 @@ public sealed class EditorView : UserControl
         switch (e.Key)
         {
             case Key.P when !ctrl && !typing: StartPen(); break;
+            case Key.D0 or Key.NumPad0 when ctrl && !typing: _viewer.SetZoom(null); break;
+            case Key.D1 or Key.NumPad1 when ctrl && !typing: _viewer.SetZoom(1); break;
             case Key.Z when ctrl && shift: Redo(); break;
             case Key.Z when ctrl && !typing: Undo(); break;
             case Key.Y when ctrl && !typing: Redo(); break;

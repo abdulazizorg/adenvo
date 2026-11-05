@@ -1147,6 +1147,94 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void Monitor_zoom_pan_fit_fill_and_transparency_keep_handles_correct()
+    {
+        var w = ShowWindow();
+        Import(w, MakeClip());
+        w.PlaceMediaAtPlayhead(w.Session!.Project.Media[0].Id);
+        var clip = w.Timeline.SelectedClipId!;
+        w.Timeline.SetPlayhead(10);
+        Dispatcher.UIThread.RunJobs();
+        var viewer = w.Viewer;
+        var overlay = viewer.MaskOverlay;
+        const double pad = Adenvo.Frame.App.Controls.MaskOverlay.Pad;
+        Adenvo.Frame.Core.Model.Clip C() => w.Session.Project.ActiveSequence.FindClip(clip)!.Value.Clip;
+        double View() => (overlay.Bounds.Width - 2 * pad) / 1920.0; // DIPs per sequence pixel
+
+        // Ctrl+1: 100 % = one sequence pixel per physical pixel (headless scaling is 1).
+        w.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Control);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(1, viewer.Zoom);
+        Assert.Equal(1, View(), 3);
+
+        // A monitor drag at 100 % moves the clip by exactly the drag distance in sequence pixels.
+        var stageCentre = overlay.TranslatePoint(new Point(overlay.Bounds.Width / 2, overlay.Bounds.Height / 2), w)!.Value;
+        w.MouseDown(stageCentre, MouseButton.Left); w.MouseMove(stageCentre + new Point(30, 12)); w.MouseUp(stageCentre + new Point(30, 12), MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        Assert.InRange(C().Transform.PositionX.Value, 29, 31);
+        Assert.InRange(C().Transform.PositionY.Value, 11, 13);
+        Assert.True(w.Session.Engine.Execute("Back", [new SetParam(clip, "transform.positionX", 0), new SetParam(clip, "transform.positionY", 0)]).Success);
+        Dispatcher.UIThread.RunJobs();
+
+        // Middle-button drag pans the view (not the clip).
+        var panBefore = viewer.Pan;
+        var at = stageCentre + new Point(-40, 0);
+        w.MouseDown(at, MouseButton.Middle); w.MouseMove(at + new Point(25, 10)); w.MouseUp(at + new Point(25, 10), MouseButton.Middle);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(panBefore + new Vector(25, 10), viewer.Pan);
+        Assert.Equal(0, C().Transform.PositionX.Value);
+
+        // Ctrl+wheel zooms at the pointer: the sequence pixel under the pointer stays under it.
+        var pointer = stageCentre + new Point(60, -20);
+        Point SeqAt(Point p) { var q = w.TranslatePoint(p, overlay)!.Value; return new Point((q.X - pad) / View(), (q.Y - pad) / View()); }
+        var before = SeqAt(pointer);
+        w.MouseWheel(pointer, new Vector(0, 1), RawInputModifiers.Control);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(1.25, viewer.Zoom!.Value, 3);
+        var after = SeqAt(pointer);
+        Assert.InRange(after.X, before.X - 1, before.X + 1);
+        Assert.InRange(after.Y, before.Y - 1, before.Y + 1);
+
+        // Ctrl+0 fits again (pan reset).
+        w.KeyPressQwerty(PhysicalKey.Digit0, RawInputModifiers.Control);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(viewer.Zoom);
+        Assert.Equal(default, viewer.Pan);
+
+        // Fit / Fill on a rotated clip: one undo step each, rotation kept.
+        Assert.True(w.Session.Engine.Execute("Rotate", [new SetParam(clip, "transform.rotation", 90)]).Success);
+        viewer.SetSelection(clip);
+        var fit = viewer.FitSelected(fill: false)!;
+        Assert.True(fit.Success, fit.ErrorSummary);
+        Assert.Equal(56.25, C().Transform.Scale.Value, 2);
+        Assert.Equal(90, C().Transform.Rotation.Value);
+        Assert.True(viewer.FitSelected(fill: true)!.Success);
+        Assert.Equal(177.78, C().Transform.Scale.Value, 2);
+        Assert.True(w.Session.Engine.Undo().Success);
+        Assert.Equal(56.25, C().Transform.Scale.Value, 2);
+
+        // Transparency grid: viewer-only; the shown frame has alpha, the project is not dirtied by it.
+        Assert.True(w.Session.Engine.Execute("Small", [new SetParam(clip, "transform.scale", 40)]).Success);
+        var revision = w.Session.Engine.Revision;
+        viewer.ShowTransparency = true;
+        Pump(() => !viewer.IsRendering);
+        Dispatcher.UIThread.RunJobs();
+        var bmp = Assert.IsType<Avalonia.Media.Imaging.WriteableBitmap>(viewer.DisplayedImage);
+        Assert.Equal(Avalonia.Platform.AlphaFormat.Unpremul, bmp.AlphaFormat);
+        Assert.Equal(revision, w.Session.Engine.Revision);
+        var shotDir = Environment.GetEnvironmentVariable("ADENVO_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(shotDir)) { for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(30); } w.CaptureRenderedFrame()!.Save(Path.Combine(shotDir, "monitor-checker-fit.png")); }
+        viewer.SetZoom(2);
+        Pump(() => !viewer.IsRendering);
+        var shots = Environment.GetEnvironmentVariable("ADENVO_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(shots)) { for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(30); } w.CaptureRenderedFrame()!.Save(Path.Combine(shots, "monitor-zoom-checker.png")); }
+        viewer.ShowTransparency = false;
+        Pump(() => !viewer.IsRendering);
+        Assert.Equal(Avalonia.Platform.AlphaFormat.Opaque, Assert.IsType<Avalonia.Media.Imaging.WriteableBitmap>(viewer.DisplayedImage).AlphaFormat);
+        w.DiscardAndClose();
+    }
+
+    [AvaloniaFact]
     public void Wheel_scrolls_tracks_shift_wheel_scrolls_time_and_ctrl_wheel_zooms()
     {
         var w = ShowWindow();

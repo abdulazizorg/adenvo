@@ -29,6 +29,7 @@ public static class Icons
     public static readonly Geometry Plus = Geometry.Parse("M11,5 H13 V11 H19 V13 H13 V19 H11 V13 H5 V11 H11 Z");
     public static readonly Geometry Import = Geometry.Parse("M11,3 H13 V12.2 L16.3,8.9 L17.7,10.3 L12,16 L6.3,10.3 L7.7,8.9 L11,12.2 Z M4,18 H20 V21 H4 Z");
     public static readonly Geometry Export = Geometry.Parse("M11,16 H13 V6.8 L16.3,10.1 L17.7,8.7 L12,3 L6.3,8.7 L7.7,10.1 L11,6.8 Z M4,18 H20 V21 H4 Z");
+    public static readonly Geometry Checker = Geometry.Parse("M3,3 H21 V21 H3 Z M5,5 V19 H19 V5 Z M5,5 H12 V12 H5 Z M12,12 H19 V19 H12 Z");
     public static readonly Geometry Guides = Geometry.Parse("M3,5 H21 V19 H3 Z M5,7 V17 H19 V7 Z M7,9 H17 V15 H7 Z");
     public static readonly Geometry Film = Geometry.Parse("M3,5 H21 V19 H3 Z M5,7 V9 H7 V7 Z M5,11 V13 H7 V11 Z M5,15 V17 H7 V15 Z M17,7 V9 H19 V7 Z M17,11 V13 H19 V11 Z M17,15 V17 H19 V15 Z M9,7 V17 H15 V7 Z");
     public static readonly Geometry Trash = Geometry.Parse("M9,3 H15 V5 H20 V7 H4 V5 H9 Z M6,8 H18 L17,21 H7 Z M9.5,10 V19 H11 V10 Z M13,10 V19 H14.5 V10 Z");

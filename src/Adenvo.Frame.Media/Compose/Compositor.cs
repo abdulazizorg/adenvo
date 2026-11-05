@@ -18,13 +18,13 @@ public sealed record LayerInput(Clip Clip, FitSize Size, byte[] Rgba);
 /// </summary>
 public static class Compositor
 {
-    public static RenderedFrame Compose(Sequence seq, long frame, int width, int height, IReadOnlyList<(LayerPlan Plan, LayerInput Input)> layers)
+    public static RenderedFrame Compose(Sequence seq, long frame, int width, int height, IReadOnlyList<(LayerPlan Plan, LayerInput Input)> layers, bool transparent = false)
     {
         var k = width / (double)seq.Width;
         var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
         using var surface = SKSurface.Create(info) ?? throw new RenderException("Could not allocate the frame surface.");
         var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Black);
+        canvas.Clear(transparent ? SKColors.Transparent : SKColors.Black);
         foreach (var (plan, layer) in layers)
         {
             var clip = plan.Clip;
@@ -89,11 +89,12 @@ public static class Compositor
         var handle = GCHandle.Alloc(rgba, GCHandleType.Pinned);
         try
         {
-            // The background is opaque, so premultiplied and straight alpha are identical here.
-            if (!surface.ReadPixels(info, handle.AddrOfPinnedObject(), width * 4, 0, 0)) throw new RenderException("Could not read the composited frame.");
+            // Opaque background: premultiplied and straight alpha are identical. Transparent: read straight alpha.
+            var read = transparent ? info.WithAlphaType(SKAlphaType.Unpremul) : info;
+            if (!surface.ReadPixels(read, handle.AddrOfPinnedObject(), width * 4, 0, 0)) throw new RenderException("Could not read the composited frame.");
         }
         finally { handle.Free(); }
-        return new RenderedFrame(frame, width, height, rgba);
+        return new RenderedFrame(frame, width, height, rgba, transparent);
     }
 
     /// <summary>Dip transitions: a colour over the whole frame at the plan's alpha.</summary>

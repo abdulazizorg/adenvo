@@ -1,5 +1,7 @@
 # Feature inventory against the master instruction
 
+> **Stale (2026-11-05):** several rows below say "missing" for features that now exist (speed and ramps, multi-select, solo, duplicate, copy/paste, colour wheels, HSL, scopes, title presets, rate stretch). `STATUS.md` increments 13–20 are the current record; this file will be rewritten as the evidence-labelled feature matrix.
+
 Updated 2026-10-28. Status words: **Done** (UI + engine + save + undo + preview/export + tests), **Partial**
 (the named part works), **Planned** (nothing built yet). Evidence for Done/Partial rows is in `STATUS.md`.
 Numbers refer to the sections of the owner's master instruction.

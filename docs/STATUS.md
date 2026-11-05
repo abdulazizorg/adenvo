@@ -248,6 +248,21 @@ The working project file stays `.afproj` (small JSON next to the media); `.adenv
 | Desktop and Start-menu shortcuts to `dist/AdenvoFrame-win-x64/AdenvoFrame.exe` | Done (this PC) | created with WScript.Shell; an installer that does this is still Planned |
 | Test run | 95 engine + 36 UI tests pass (full runs) | On this 8 GB laptop with ~0.7 GB commit headroom one earlier UI run hit `NativeMemory.Alloc` / Skia allocation failures in the export test; it passed after stopping the .NET build server. The compositor now rejects a layer buffer smaller than its size instead of letting Skia read past it. |
 
+## Increment 20 – baseline protection and Program Monitor zoom, pan, transparency, Fit/Fill (2026-11-05)
+
+Evidence levels used from here on: **Run this session** (tests executed on 2026-11-05 with TRX logs kept outside the
+repo), **Historical** (claimed in an earlier session, no retained result file), **Source confirmed** (code read, not executed).
+
+| Area | Status | Evidence / gap |
+|---|---|---|
+| Baseline | Done | Git repository initialised (media, builds, caches, screenshots, project files ignored); baseline commit before any change. Baseline run this session: 95 engine + 36 UI tests passed. The 2026-11-04 figures (95 + 36) were Historical until this run reproduced them. |
+| Decode colour matrix (suspected BT.601 on untagged HD) | Not a defect | Investigated with fixtures before changing anything: tagged and untagged BT.709 720p H.264 decode to the same, correct values; forcing BT.601 gives a clearly different result. Regression test `MonitorTests.Hd_video_decodes_with_bt709_coefficients_tagged_or_not`. SD/untagged-SD behaviour not tested. |
+| Monitor zoom: Fit, 25–400 % (100 % = one sequence pixel per *physical* pixel, uses the display scaling), Ctrl+0 / Ctrl+1, Ctrl+wheel zooms at the pointer, wheel / Shift+wheel / middle-drag / drag on empty space pans; part of the frame always stays visible | Done | UI test `Monitor_zoom_pan_fit_fill_and_transparency_keep_handles_correct` (drag at 100 % moves exactly the drag distance; zoom keeps the pixel under the pointer within 1 px; middle-drag pans without moving the clip). Display scaling ≠ 1 is Source confirmed only (headless tests run at scale 1). Zoomed previews render up to the sequence width, capped at 1920 px to bound memory. |
+| Transparency grid (checkerboard) | Done | Viewer only: the frame is composited on transparent and shown over a checkerboard; export and playback still render on black. `MonitorTests.Transparency_view_marks_empty_areas_and_flattens_to_the_exported_picture`: empty areas alpha 0, picture alpha 255, transparent render over black equals the export render within 1 level. Scopes read the picture over black. During playback the monitor shows the opaque (black) render. |
+| Fit clip / Fill clip (monitor header buttons, clip right-click menu) | Done | `TransformFit`: rotation and anchor kept, stretch reset to 100 %, uniform scale so the rotated bounding box fits inside / covers the frame, picture centre on the frame centre for any anchor. One undo step; animated properties get a key at the playhead. Tests: `MonitorTests.Fit_and_fill_*` (6 cases incl. 90° and off-centre anchor), `Fill_removes_the_letterbox…` (rendered, no dark pixels left), UI test (56.25 % / 177.78 % for a 90°-rotated 16:9 clip, undo). |
+| Existing handles and snapping under zoom | Preserved | Regression found and fixed during this increment: clipping the monitor area hid handles just outside the frame in Fit view (`Monitor_handles_move_and_scale_the_selected_clip` failed). The stage now clips only when zoomed. All 37 UI tests pass afterwards. Snapping threshold stays 8 screen pixels (divided by the view scale); Alt still disables it. |
+| Next slices (not done) | Planned | Crop handles, draggable anchor, grid overlay, multi-selection align/distribute, zoom-aware rendering of only the visible region. |
+
 ## Later increments (all Planned)
 
 Subtitles (SRT/VTT), audio mixer/meters/EQ/loudness, voice generation (TTS,
@@ -261,6 +276,6 @@ macOS / Linux builds (Avalonia and SkiaSharp support them; nothing has been buil
 |---|---|---|
 | Real-time playback, 10 s 1080p30 H.264 clip, no effects | 640×360: 1 of 300 frames dropped; 960×540 and 1280×720: 0 dropped | WinMM audio clock; Skia compositor; laptop above |
 | Start, empty project | Window open when checked after 6 s; 179 MB working set | Release self-contained build; exact start time not measured |
-| Test suites | 68 engine/media tests + 22 UI tests pass | Two consecutive runs passed. One earlier run, made while the laptop had under 500 MB free RAM, had 5 failures that did not reproduce; treat as unverified flakiness under memory pressure |
+| Test suites | 2026-11-05 (run this session, TRX kept): 104 engine/media + 37 UI tests pass after increment 20; 95 + 36 at the baseline | Earlier figures in this file are historical. Build with `-m:1 -p:UseSharedCompilation=false` and stop the build server before UI runs on this 7.7 GB laptop. |
 
 Playback with heavy effects (large blur radii at 1080p) has not been benchmarked yet.
