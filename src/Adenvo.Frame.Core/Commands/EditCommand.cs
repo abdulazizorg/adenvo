@@ -38,6 +38,7 @@ namespace Adenvo.Frame.Core.Commands;
 [JsonDerivedType(typeof(AddMask), "mask.add")]
 [JsonDerivedType(typeof(RemoveMask), "mask.remove")]
 [JsonDerivedType(typeof(SetMask), "mask.set")]
+[JsonDerivedType(typeof(SetMaskPoints), "mask.set_points")]
 [JsonDerivedType(typeof(AddEffect), "effect.add")]
 [JsonDerivedType(typeof(RemoveEffect), "effect.remove")]
 [JsonDerivedType(typeof(MoveEffect), "effect.move")]
@@ -240,7 +241,8 @@ public sealed record RemoveTransition(string TransitionId) : EditCommand
 }
 
 /// <summary>Adds a centred mask with default size (50 % × 50 %, feather 20 px) to a video clip or title.</summary>
-public sealed record AddMask(string ClipId, MaskShape Shape = MaskShape.Ellipse) : EditCommand
+/// <summary>Adds a mask. A <see cref="MaskShape.Path"/> mask needs <paramref name="Points"/> (3–256 vertices).</summary>
+public sealed record AddMask(string ClipId, MaskShape Shape = MaskShape.Ellipse, IReadOnlyList<MaskPoint>? Points = null) : EditCommand
 {
     public override string Name => "mask.add";
 }
@@ -251,6 +253,12 @@ public sealed record RemoveMask(string ClipId, string MaskId) : EditCommand
 }
 
 /// <summary>Changes a mask's shape, combination mode or inversion. Geometry uses <see cref="SetParam"/> with "mask.{id}.{param}".</summary>
+/// <summary>Replaces the vertices of a path mask (dragging a vertex, a tangent handle or the whole path).</summary>
+public sealed record SetMaskPoints(string ClipId, string MaskId, IReadOnlyList<MaskPoint> Points) : EditCommand
+{
+    public override string Name => "mask.set_points";
+}
+
 public sealed record SetMask(string ClipId, string MaskId, MaskShape? Shape = null, MaskMode? Mode = null, bool? Inverted = null) : EditCommand
 {
     public override string Name => "mask.set";

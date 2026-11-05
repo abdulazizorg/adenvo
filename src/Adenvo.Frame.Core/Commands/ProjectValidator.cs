@@ -147,6 +147,11 @@ public static class ProjectValidator
         foreach (var m in c.Masks)
         {
             if (string.IsNullOrEmpty(m.Id)) err(ErrorCodes.InvalidProject, "Mask id is empty.", c.Id);
+            if (m.Shape == MaskShape.Path)
+            {
+                if (m.Points is not { Count: >= Mask.MinPathPoints and <= Mask.MaxPathPoints }) err(ErrorCodes.InvalidProject, $"Path mask '{m.Id}' needs {Mask.MinPathPoints}–{Mask.MaxPathPoints} points.", c.Id);
+                else if (m.Points.Select(pt => pt is null ? "Missing path point." : pt.Problem()).FirstOrDefault(x => x is not null) is { } problem) err(ErrorCodes.InvalidProject, $"Path mask '{m.Id}': {problem}", c.Id);
+            }
             foreach (var (name, value) in m.Params)
             {
                 if (maskDefs.TryGetValue(name, out var md)) Check(md, value, $"Mask {md.Label}");

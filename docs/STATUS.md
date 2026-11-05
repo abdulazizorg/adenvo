@@ -286,6 +286,16 @@ repo), **Historical** (claimed in an earlier session, no retained result file), 
 | Not in this increment | Planned | Crop handles that account for geometry effects before Crop; anchor editing during 3D (pin) mode; multi-selection align/distribute; grid overlay. |
 | Test run (this session) | Done | 112 engine + 39 UI tests pass. |
 
+## Increment 23 – path (polygon / Bézier) masks (2026-11-05)
+
+| Area | Status | Evidence / gap |
+|---|---|---|
+| Path mask model and commands: `MaskShape.Path` with 3–256 vertices (% of the clip picture) and Bézier tangent handles; `mask.add` with points, `mask.set_points`; validated (count, finite, ranges); old projects load unchanged (the field is optional) | Done | `PathMaskTests.Path_masks_validate_and_survive_save_reopen_and_undo` |
+| Rendering: closed straight/cubic outline, feather, expansion (outline stroke grows or cuts), opacity, invert, Add/Subtract/Intersect like other masks; same code in preview and export | Done | `PathMaskTests.Triangle_path_cuts_the_picture_to_its_inside` (inside/outside alpha, area 21 % ± 1 %), `Bezier_handles_bulge_the_edge_and_expansion_feather_invert_behave` |
+| Mask pen in the monitor (Effect Controls › Masks › "+ Path (pen)"): click = corner, click-drag = smooth point, click the first point or Enter closes, Esc cancels; editing: drag a vertex, a handle (symmetric; Alt = one side) or the centre dot (moves the whole outline); each gesture one undo step | Done | UI test `Mask_pen_draws_a_curved_path_mask_and_its_vertices_and_centre_drag_in_the_monitor`; screenshot `docs/screens19/path-mask.png`. Effect Controls shows only feather, expansion and opacity for path masks. |
+| Not in this increment | Planned | Animated outlines (per-vertex keyframes / tracked paths — comes with tracking), adding/removing vertices on an existing path, freehand brush masks, per-effect masks, track mattes, chroma/luma keying. |
+| Test run (this session) | Done | 115 engine + 40 UI tests pass. Found and fixed during the increment: the validator rejected every valid path point (null-coalescing mistake), caught by the new tests before commit. |
+
 ## Later increments (all Planned)
 
 Subtitles (SRT/VTT), audio mixer/meters/EQ/loudness, voice generation (TTS,

@@ -125,6 +125,12 @@ public sealed class EditorView : UserControl
         _timeline.FilesDropped += (paths, frame, track) => _ = ImportAndPlaceAsync(paths, frame, track);
         _inspector.ErrorRaised += ShowError;
         _inspector.AnimateRequested += ApplyAnimation;
+        _inspector.MaskPenRequested += id =>
+        {
+            StopPlayback();
+            _viewer.SetSelection(id);
+            if (_viewer.MaskOverlay.StartMaskPen(id)) ShowStatus("Mask pen: click for corners, click-drag for curves, click the first point or press Enter to close. Esc cancels.");
+        };
         _viewer.StepRequested += Step;
         _viewer.SeekRequested += f => { StopPlayback(); _timeline.SetPlayhead(f); };
         _viewer.PlayToggleRequested += TogglePlayback;
@@ -1501,6 +1507,11 @@ public sealed class EditorView : UserControl
         var alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         var typing = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox or NumericUpDown;
         e.Handled = true;
+        if (_viewer.MaskOverlay.MaskPenActive && !typing)
+        {
+            if (e.Key == Key.Escape) { _viewer.MaskOverlay.CancelMaskPen(); ShowStatus("Mask pen cancelled."); return; }
+            if (e.Key is Key.Enter or Key.Return) { _viewer.MaskOverlay.FinishMaskPen(); return; }
+        }
         if (_viewer.MaskOverlay.PenMode && !typing)
         {
             if (e.Key == Key.Escape) { _viewer.MaskOverlay.PenMode = false; ShowStatus("Pen cancelled."); return; }

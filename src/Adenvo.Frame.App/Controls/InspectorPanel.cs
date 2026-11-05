@@ -29,6 +29,8 @@ public sealed class InspectorPanel : ScrollViewer
     private bool _pendingRebuild;
 
     public event Action<string>? ErrorRaised;
+    /// <summary>"+ Path (pen)" was pressed for a clip.</summary>
+    public event Action<string>? MaskPenRequested;
     /// <summary>Asks the window to move the playhead (keyframe navigation).</summary>
     public event Action<long>? SeekRequested;
     /// <summary>An animation preset was chosen for the shown clip.</summary>
@@ -366,13 +368,20 @@ public sealed class InspectorPanel : ScrollViewer
             mode.SelectionChanged += (_, _) => { if (Enum.TryParse<MaskMode>(mode.SelectedItem as string, out var v) && v != m.Mode) Commit(new SetMask(clip.Id, m.Id, Mode: v), "Change mask mode"); };
             DockPanel.SetDock(mode, Dock.Right);
             head.Children.Add(mode);
-            var shape = new ComboBox { ItemsSource = Enum.GetNames<MaskShape>(), SelectedItem = m.Shape.ToString(), IsEnabled = enabled, FontSize = 12, MinHeight = 24 };
-            shape.SelectionChanged += (_, _) => { if (Enum.TryParse<MaskShape>(shape.SelectedItem as string, out var v) && v != m.Shape) Commit(new SetMask(clip.Id, m.Id, Shape: v), "Change mask shape"); };
-            head.Children.Add(shape);
+            if (m.Shape == MaskShape.Path)
+                head.Children.Add(new TextBlock { Text = $"Path · {m.Points?.Count ?? 0} points", FontSize = 12, Foreground = Ui.B(Ui.Text), VerticalAlignment = VerticalAlignment.Center });
+            else
+            {
+                var shape = new ComboBox { ItemsSource = new[] { nameof(MaskShape.Ellipse), nameof(MaskShape.Rectangle) }, SelectedItem = m.Shape.ToString(), IsEnabled = enabled, FontSize = 12, MinHeight = 24 };
+                shape.SelectionChanged += (_, _) => { if (Enum.TryParse<MaskShape>(shape.SelectedItem as string, out var v) && v != m.Shape) Commit(new SetMask(clip.Id, m.Id, Shape: v), "Change mask shape"); };
+                head.Children.Add(shape);
+            }
             Add(new Border { Height = 1, Background = Ui.B(Ui.Border), Margin = new Thickness(0, 6, 0, 0) });
             Add(head);
-            foreach (var p in EffectCatalog.MaskParams)
+            // A path mask's outline is edited in the monitor (vertices, handles, centre dot); centre/size/rotation do not apply.
+            foreach (var p in EffectCatalog.MaskParams.Where(p => m.Shape != MaskShape.Path || p.Name is "feather" or "expansion" or "opacity"))
                 AddParam(clip, track, $"mask.{m.Id}.{p.Name}", p, m.Params.GetValueOrDefault(p.Name) ?? new AnimatedValue(p.Default), rel);
+            if (m.Shape == MaskShape.Path) Hint("Edit the outline in the monitor: drag a vertex, a handle (Alt = one side only) or the centre dot to move the whole path. The outline itself is not animated yet.");
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
         foreach (var s in new[] { MaskShape.Ellipse, MaskShape.Rectangle })
@@ -382,6 +391,10 @@ public sealed class InspectorPanel : ScrollViewer
             b.Click += (_, _) => Commit(new AddMask(clip.Id, s), $"Add {s.ToString().ToLowerInvariant()} mask");
             buttons.Children.Add(b);
         }
+        var pen = new Button { Content = "+ Path (pen)", IsEnabled = enabled, FontSize = 12 };
+        ToolTip.SetTip(pen, "Draw a polygon or curved mask in the monitor: click for a corner, click-drag for a smooth point, click the first point (or Enter) to close. Esc cancels.");
+        pen.Click += (_, _) => MaskPenRequested?.Invoke(clip.Id);
+        buttons.Children.Add(pen);
         Add(buttons);
         if (clip.Masks.Count == 0) Hint("Masks hide parts of the clip through its alpha (centre and size in % of the clip picture).");
     }

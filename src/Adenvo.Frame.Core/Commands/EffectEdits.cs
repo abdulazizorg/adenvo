@@ -187,6 +187,9 @@ internal static class EffectEdits
     {
         if (clip.Masks.Count >= 16) throw new EditException(InvalidArgument, "A clip can have at most 16 masks.", clip.Id);
         var mask = EffectCatalog.CreateMask(c.Shape);
+        if (c.Shape == MaskShape.Path)
+            mask = mask with { Points = CheckedPoints(c.Points ?? throw new EditException(InvalidArgument, "A path mask needs its points.", clip.Id), clip.Id) };
+        else if (c.Points is { Count: > 0 }) throw new EditException(InvalidArgument, "Only path masks have points.", clip.Id);
         ctx.Created.Add(mask.Id);
         return clip with { Masks = clip.Masks.Add(mask) };
     });
@@ -194,9 +197,30 @@ internal static class EffectEdits
     public static Project RemoveMask(Project p, RemoveMask c, ApplyContext ctx) => Update(p, c.ClipId, ctx, clip =>
         clip with { Masks = clip.Masks.Remove(RequireMask(clip, c.MaskId)) });
 
+    private static ImmutableList<MaskPoint> CheckedPoints(IReadOnlyList<MaskPoint> points, string clipId)
+    {
+        if (points.Count is < Mask.MinPathPoints or > Mask.MaxPathPoints)
+            throw new EditException(InvalidArgument, $"A path mask needs {Mask.MinPathPoints}–{Mask.MaxPathPoints} points.", clipId);
+        foreach (var pt in points)
+        {
+            var problem = pt is null ? "Missing path point." : pt.Problem();
+            if (problem is not null) throw new EditException(InvalidArgument, problem, clipId);
+        }
+        return [.. points];
+    }
+
+    public static Project SetMaskPoints(Project p, SetMaskPoints c, ApplyContext ctx) => Update(p, c.ClipId, ctx, clip =>
+    {
+        var m = RequireMask(clip, c.MaskId);
+        if (m.Shape != MaskShape.Path) throw new EditException(InvalidArgument, "Only path masks have points.", m.Id);
+        return clip with { Masks = clip.Masks.Replace(m, m with { Points = CheckedPoints(c.Points, clip.Id) }) };
+    });
+
     public static Project SetMask(Project p, SetMask c, ApplyContext ctx) => Update(p, c.ClipId, ctx, clip =>
     {
         var m = RequireMask(clip, c.MaskId);
+        if (c.Shape == MaskShape.Path && m.Points is not { Count: >= Mask.MinPathPoints })
+            throw new EditException(InvalidArgument, "Draw a path mask with the mask pen; a rectangle or ellipse cannot become a path.", m.Id);
         return clip with { Masks = clip.Masks.Replace(m, m with { Shape = c.Shape ?? m.Shape, Mode = c.Mode ?? m.Mode, Inverted = c.Inverted ?? m.Inverted }) };
     });
 

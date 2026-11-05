@@ -1430,6 +1430,96 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void Mask_pen_draws_a_curved_path_mask_and_its_vertices_and_centre_drag_in_the_monitor()
+    {
+        var w = ShowWindow();
+        Import(w, MakeClip());
+        w.PlaceMediaAtPlayhead(w.Session!.Project.Media[0].Id);
+        var clip = w.Timeline.SelectedClipId!;
+        w.Timeline.SetPlayhead(10);
+        Dispatcher.UIThread.RunJobs();
+        var editor = w.ActiveEditor!;
+        editor.ShowRightTab("Effect Controls");
+        Dispatcher.UIThread.RunJobs();
+        var overlay = w.Viewer.MaskOverlay;
+        const double pad = Adenvo.Frame.App.Controls.MaskOverlay.Pad;
+        var view = (overlay.Bounds.Width - 2 * pad) / 1920.0;
+        Point V(double xPct, double yPct) => overlay.TranslatePoint(new Point(pad + xPct / 100 * 1920 * view, pad + yPct / 100 * 1080 * view), w)!.Value;
+        Adenvo.Frame.Core.Model.Clip C() => w.Session.Project.ActiveSequence.FindClip(clip)!.Value.Clip;
+        void Click(Point at) { w.MouseDown(at, MouseButton.Left); w.MouseUp(at, MouseButton.Left); Dispatcher.UIThread.RunJobs(); System.Threading.Thread.Sleep(600); }
+
+        // The Effect Controls button starts the pen on the selected clip.
+        var penButton = w.GetVisualDescendants().OfType<Button>().First(b => (b.Content as string) == "+ Path (pen)");
+        penButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(overlay.MaskPenActive);
+
+        Click(V(20, 20));
+        // Click-drag: a smooth point with symmetric handles.
+        w.MouseDown(V(80, 20), MouseButton.Left); w.MouseMove(V(85, 30)); w.MouseMove(V(90, 40)); w.MouseUp(V(90, 40), MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        System.Threading.Thread.Sleep(600);
+        Click(V(50, 90));
+        Assert.Equal(3, overlay.MaskPenPointCount);
+        var revision = w.Session.Engine.Revision;
+        Click(V(20, 20)); // back on the first point closes the path
+        Assert.False(overlay.MaskPenActive);
+        var mask = Assert.Single(C().Masks);
+        Assert.Equal(MaskShape.Path, mask.Shape);
+        Assert.Equal(3, mask.Points!.Count);
+        Assert.InRange(mask.Points[0].X, 19, 21);
+        Assert.InRange(mask.Points[1].OutX, 9, 11);
+        Assert.InRange(mask.Points[1].InY, -21, -19);
+        Assert.Equal("Add path mask", w.Session.Engine.UndoLabel);
+        Assert.Equal(revision + 1, w.Session.Engine.Revision);
+
+        // Drag the third vertex: only it moves, one undo step.
+        w.MouseDown(V(50, 90), MouseButton.Left); w.MouseMove(V(52, 88)); w.MouseMove(V(55, 80)); w.MouseUp(V(55, 80), MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        var pts = C().Masks[0].Points!;
+        Assert.InRange(pts[2].X, 54, 56);
+        Assert.InRange(pts[2].Y, 79, 81);
+        Assert.InRange(pts[0].X, 19, 21);
+        Assert.True(w.Session.Engine.Undo().Success);
+        Assert.InRange(C().Masks[0].Points![2].Y, 89, 91);
+        System.Threading.Thread.Sleep(600);
+
+        // Drag the centre dot: the whole outline moves.
+        var cx = C().Masks[0].Points!.Average(k => k.X);
+        var cy = C().Masks[0].Points!.Average(k => k.Y);
+        w.MouseDown(V(cx, cy), MouseButton.Left); w.MouseMove(V(cx + 2, cy)); w.MouseMove(V(cx + 10, cy - 5)); w.MouseUp(V(cx + 10, cy - 5), MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        pts = C().Masks[0].Points!;
+        Assert.InRange(pts[0].X, 29, 31);
+        Assert.InRange(pts[0].Y, 14, 16);
+        Assert.InRange(pts[1].OutX, 9, 11); // handles move with their vertices (relative)
+
+        // Effect Controls shows only the parameters that apply to a path mask.
+        editor.ShowRightTab("Effect Controls");
+        Dispatcher.UIThread.RunJobs();
+        var labels = w.GetVisualDescendants().OfType<Adenvo.Frame.App.Controls.ScrubNumber>().Select(x => x.Label).ToList();
+        Assert.Contains("Feather", labels);
+        Assert.DoesNotContain("Width", labels);
+
+        var shots = Environment.GetEnvironmentVariable("ADENVO_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(shots))
+        {
+            Pump(() => !w.Viewer.IsRendering);
+            for (var i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(30); }
+            w.CaptureRenderedFrame()!.Save(Path.Combine(shots, "path-mask.png"));
+        }
+
+        // Esc cancels a pen drawing without adding a mask.
+        Assert.True(overlay.StartMaskPen(clip));
+        Click(V(10, 10));
+        w.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(overlay.MaskPenActive);
+        Assert.Single(C().Masks);
+        w.DiscardAndClose();
+    }
+
+    [AvaloniaFact]
     public void Wheel_scrolls_tracks_shift_wheel_scrolls_time_and_ctrl_wheel_zooms()
     {
         var w = ShowWindow();

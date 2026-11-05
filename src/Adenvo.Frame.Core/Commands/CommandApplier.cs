@@ -55,6 +55,7 @@ internal static class CommandApplier
         AddMask c => EffectEdits.AddMask(p, c, ctx),
         RemoveMask c => EffectEdits.RemoveMask(p, c, ctx),
         SetMask c => EffectEdits.SetMask(p, c, ctx),
+        SetMaskPoints c => EffectEdits.SetMaskPoints(p, c, ctx),
         RemoveEffect c => EffectEdits.Remove(p, c, ctx),
         MoveEffect c => EffectEdits.Move(p, c, ctx),
         SetEffectEnabled c => EffectEdits.SetEnabled(p, c, ctx),

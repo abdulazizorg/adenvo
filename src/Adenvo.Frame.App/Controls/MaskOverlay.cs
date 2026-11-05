@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Adenvo.Frame.Core.Commands;
 using Adenvo.Frame.Core.Effects;
 using Adenvo.Frame.Core.Model;
@@ -24,15 +25,16 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
     /// </summary>
     public bool HitTest(Point point)
     {
-        if (_pen) return true;
+        if (_pen || _maskPen is not null) return true;
         if (Target() is not { } target) return false;
         var (clip, rel, fit) = target;
         var m = ClipToView(clip, rel, fit);
         var c = Corners(fit, m);
+        if (PathHit(clip, fit, m, point) is not null) return true;
         return Inside(m, fit, point) || c.Any(k => Dist(k, point) <= RotateZone) || Dist(RotateHandle(c), point) <= Grab + 2
             || Sides(c).Any(k => Dist(k, point) <= Grab)
             || PinHandles(clip, rel, fit, m).Any(k => Dist(k, point) <= Grab + 3)
-            || clip.Masks.Any(k => Dist(new Point(EffectCatalog.MaskValue(k, "centerX", rel) / 100 * fit.Width, EffectCatalog.MaskValue(k, "centerY", rel) / 100 * fit.Height).Transform(m), point) <= Grab + 3);
+            || clip.Masks.Any(k => k.Shape != MaskShape.Path && Dist(new Point(EffectCatalog.MaskValue(k, "centerX", rel) / 100 * fit.Width, EffectCatalog.MaskValue(k, "centerY", rel) / 100 * fit.Height).Transform(m), point) <= Grab + 3);
     }
 
     private const double Grab = 9;
@@ -46,7 +48,121 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
     private long _frame;
     private Drag? _drag;
 
-    private enum Kind { Move, Scale, Rotate, Mask, StretchX, StretchY, Pin, Anchor, Crop }
+    private enum Kind { Move, Scale, Rotate, Mask, StretchX, StretchY, Pin, Anchor, Crop, PathVertex, PathIn, PathOut, PathMove }
+
+    // ---- Path masks: drawing with the mask pen and editing vertices / Bézier handles in the monitor. ----
+    /// <summary>Clip being drawn on with the mask pen (null = not drawing).</summary>
+    private string? _maskPen;
+    private readonly List<MaskPoint> _maskPenPoints = [];
+    private int _maskPenDragging = -1;
+    private ImmutableList<MaskPoint>? _dragPoints;
+    public event Action? MaskPenChanged;
+    internal bool MaskPenActive => _maskPen is not null;
+    internal int MaskPenPointCount => _maskPenPoints.Count;
+
+    /// <summary>Starts the mask pen on a clip: click adds a corner, click-drag a smooth point, clicking the first point (or Enter) closes it.</summary>
+    public bool StartMaskPen(string clipId)
+    {
+        if (_session.Project.ActiveSequence.FindClip(clipId) is not { Track.Kind: TrackKind.Video } hit || hit.Track.Locked) { ErrorRaised?.Invoke("Select an unlocked video clip, title or shape first."); return false; }
+        if (hit.Clip.Masks.Count >= 16) { ErrorRaised?.Invoke("A clip can have at most 16 masks."); return false; }
+        _clipId = clipId;
+        _maskPen = clipId;
+        _maskPenPoints.Clear();
+        _maskPenDragging = -1;
+        IsHitTestVisible = true;
+        Cursor = new Cursor(StandardCursorType.Cross);
+        InvalidateVisual();
+        MaskPenChanged?.Invoke();
+        return true;
+    }
+
+    public void CancelMaskPen()
+    {
+        if (_maskPen is null) return;
+        _maskPen = null;
+        _maskPenPoints.Clear();
+        Cursor = Cursor.Default;
+        IsHitTestVisible = Target() is not null;
+        InvalidateVisual();
+        MaskPenChanged?.Invoke();
+    }
+
+    /// <summary>Closes the drawn path into a mask (needs three points). One undo step.</summary>
+    public void FinishMaskPen()
+    {
+        if (_maskPen is not { } clipId) return;
+        var points = _maskPenPoints.Select(Round).ToList();
+        CancelMaskPen();
+        if (points.Count < Mask.MinPathPoints) { ErrorRaised?.Invoke("A path mask needs at least three points."); return; }
+        var r = _session.Engine.Execute("Add path mask", new AddMask(clipId, MaskShape.Path, points));
+        if (!r.Success) ErrorRaised?.Invoke(r.ErrorSummary);
+    }
+
+    private static MaskPoint Round(MaskPoint p) =>
+        new(Math.Round(p.X, 3), Math.Round(p.Y, 3), Math.Round(p.InX, 3), Math.Round(p.InY, 3), Math.Round(p.OutX, 3), Math.Round(p.OutY, 3));
+
+    private static Point Px(double xPct, double yPct, Size fit) => new(xPct / 100 * fit.Width, yPct / 100 * fit.Height);
+
+    /// <summary>The path mask element under the pointer: (mask, kind, vertex index).</summary>
+    private (Mask Mask, Kind Kind, int Index)? PathHit(Clip clip, Size fit, Matrix m, Point p)
+    {
+        foreach (var mask in clip.Masks.Where(k => k.Shape == MaskShape.Path && k.Points is { Count: > 0 }))
+        {
+            var pts = mask.Points!;
+            for (var i = 0; i < pts.Count; i++)
+            {
+                var v = pts[i];
+                if (!v.IsCorner)
+                {
+                    if (Dist(Px(v.X + v.OutX, v.Y + v.OutY, fit).Transform(m), p) <= Grab - 2) return (mask, Kind.PathOut, i);
+                    if (Dist(Px(v.X + v.InX, v.Y + v.InY, fit).Transform(m), p) <= Grab - 2) return (mask, Kind.PathIn, i);
+                }
+                if (Dist(Px(v.X, v.Y, fit).Transform(m), p) <= Grab - 1) return (mask, Kind.PathVertex, i);
+            }
+            if (Dist(Px(pts.Average(k => k.X), pts.Average(k => k.Y), fit).Transform(m), p) <= Grab) return (mask, Kind.PathMove, -1);
+        }
+        return null;
+    }
+
+    private static StreamGeometry PathGeometry(IReadOnlyList<MaskPoint> pts, Size fit, Matrix m, bool closed)
+    {
+        var g = new StreamGeometry();
+        using var c = g.Open();
+        Point V(double x, double y) => Px(x, y, fit).Transform(m);
+        c.BeginFigure(V(pts[0].X, pts[0].Y), false);
+        var n = closed ? pts.Count : pts.Count - 1;
+        for (var i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            if (a.OutX == 0 && a.OutY == 0 && b.InX == 0 && b.InY == 0) c.LineTo(V(b.X, b.Y));
+            else c.CubicBezierTo(V(a.X + a.OutX, a.Y + a.OutY), V(b.X + b.InX, b.Y + b.InY), V(b.X, b.Y));
+        }
+        c.EndFigure(closed);
+        return g;
+    }
+
+    private void DrawPathMask(DrawingContext ctx, IReadOnlyList<MaskPoint> pts, Size fit, Matrix m, bool closed, IBrush color)
+    {
+        if (pts.Count == 0) return;
+        if (pts.Count > 1) ctx.DrawGeometry(null, new Pen(color, 1.6, new DashStyle([4, 3], 0)), PathGeometry(pts, fit, m, closed));
+        var handlePen = new Pen(new SolidColorBrush(Colors.White, 0.7), 1);
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var v = pts[i];
+            var at = Px(v.X, v.Y, fit).Transform(m);
+            if (!v.IsCorner)
+            {
+                var o = Px(v.X + v.OutX, v.Y + v.OutY, fit).Transform(m);
+                var ii = Px(v.X + v.InX, v.Y + v.InY, fit).Transform(m);
+                ctx.DrawLine(handlePen, ii, o);
+                ctx.DrawEllipse(Brushes.White, null, o, 3, 3);
+                ctx.DrawEllipse(Brushes.White, null, ii, 3, 3);
+            }
+            ctx.DrawRectangle(i == 0 ? color : Brushes.White, new Pen(color, 1.2), new Rect(at.X - 4, at.Y - 4, 8, 8));
+        }
+        if (closed) ctx.DrawEllipse(Brushes.White, new Pen(color, 1.5), Px(pts.Average(k => k.X), pts.Average(k => k.Y), fit).Transform(m), 4.5, 4.5);
+    }
 
     // ---- Crop mode: the side and corner handles edit the clip's Crop effect instead of stretching/scaling. ----
     private bool _crop;
@@ -191,6 +307,7 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
 
     public void Show(string? clipId, long frame)
     {
+        if (_maskPen is not null && clipId != _maskPen) CancelMaskPen(); // selection moved to another clip
         _clipId = clipId;
         _frame = frame;
         IsHitTestVisible = _pen || Target() is not null;
@@ -304,6 +421,20 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         if (Target() is not { } target) return;
         var (clip, rel, fit) = target;
         var m = ClipToView(clip, rel, fit);
+        if (_maskPen is not null)
+        {
+            var box0 = new StreamGeometry();
+            var c0 = Corners(fit, m);
+            using (var g = box0.Open()) { g.BeginFigure(c0[0], false); g.LineTo(c0[1]); g.LineTo(c0[2]); g.LineTo(c0[3]); g.EndFigure(true); }
+            ctx.DrawGeometry(null, new Pen(Ui.B(Ui.Accent), 1), box0);
+            DrawPathMask(ctx, _maskPenPoints, fit, m, closed: false, Ui.B(Ui.Playhead));
+            var hint = new FormattedText(_maskPenPoints.Count == 0 ? "Mask pen: click to add points, drag for a curve" : "Click the first point (or Enter) to close · Esc = cancel",
+                System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold), 11, Brushes.White);
+            var at0 = new Point(Math.Min(c0[0].X, c0[3].X) + 2, Math.Min(c0[0].Y, c0[1].Y) - 22);
+            ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(0xD8, 0xC0, 0x30, 0x4C)), null, new Rect(at0.X - 4, at0.Y - 2, hint.Width + 8, hint.Height + 4), 3, 3);
+            ctx.DrawText(hint, at0);
+            return;
+        }
         var c = Corners(fit, m);
         var accent = Ui.B(Ui.Accent);
         var box = new StreamGeometry();
@@ -368,7 +499,9 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
             if (_guideY is { } gy) ctx.DrawLine(guide, new Point(Pad, Pad + gy * s), new Point(Pad + seq.Width * s, Pad + gy * s));
         }
 
-        foreach (var mask in clip.Masks)
+        foreach (var mask in clip.Masks.Where(k => k.Shape == MaskShape.Path && k.Points is { Count: > 0 }))
+            DrawPathMask(ctx, mask.Points!, fit, m, closed: true, Ui.B(Ui.Playhead));
+        foreach (var mask in clip.Masks.Where(k => k.Shape != MaskShape.Path))
         {
             double P(string n) => EffectCatalog.MaskValue(mask, n, rel);
             var cx = P("centerX") / 100 * fit.Width;
@@ -403,14 +536,38 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
             InvalidateVisual();
             return;
         }
-        if (Target() is not { } target || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (Target() is not { } target || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            if (_maskPen is not null) e.Handled = true;
+            return;
+        }
         var (clip, rel, fit) = target;
         var p = e.GetPosition(this);
         var m = ClipToView(clip, rel, fit);
+        if (_maskPen is not null)
+        {
+            e.Handled = true;
+            if (_maskPenPoints.Count >= Mask.MinPathPoints && Dist(Px(_maskPenPoints[0].X, _maskPenPoints[0].Y, fit).Transform(m), p) <= Grab) { FinishMaskPen(); return; }
+            if (!m.TryInvert(out var invPen)) return;
+            var q = p.Transform(invPen);
+            _maskPenPoints.Add(new MaskPoint(q.X / fit.Width * 100, q.Y / fit.Height * 100));
+            _maskPenDragging = _maskPenPoints.Count - 1;
+            e.Pointer.Capture(this);
+            InvalidateVisual();
+            return;
+        }
+        if (!_distort && PathHit(clip, fit, m, e.GetPosition(this)) is { } ph)
+        {
+            _dragPoints = ph.Mask.Points;
+            _drag = new Drag(ph.Kind, p, Guid.NewGuid().ToString("N"), ph.Index, 0, ph.Mask.Id, M0: m);
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
         var c = Corners(fit, m);
         var t = clip.Transform;
         var gesture = Guid.NewGuid().ToString("N");
-        var mask = clip.Masks.FirstOrDefault(k => Dist(new Point(EffectCatalog.MaskValue(k, "centerX", rel) / 100 * fit.Width, EffectCatalog.MaskValue(k, "centerY", rel) / 100 * fit.Height).Transform(m), p) <= Grab + 3);
+        var mask = clip.Masks.FirstOrDefault(k => k.Shape != MaskShape.Path && Dist(new Point(EffectCatalog.MaskValue(k, "centerX", rel) / 100 * fit.Width, EffectCatalog.MaskValue(k, "centerY", rel) / 100 * fit.Height).Transform(m), p) <= Grab + 3);
         _moved = false;
         if (e.ClickCount == 2 && !_lastPressMoved && mask is null && Inside(m, fit, p))
         {
@@ -449,6 +606,21 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
         base.OnPointerMoved(e);
         var p = e.GetPosition(this);
         if (_pen) { _penHover = p; InvalidateVisual(); return; }
+        if (_maskPen is not null)
+        {
+            if (_maskPenDragging >= 0 && Target() is { } pt && ClipToView(pt.Clip, pt.Rel, pt.Fit).TryInvert(out var invPen))
+            {
+                // Dragging while placing a point pulls out symmetric Bézier handles (a smooth point).
+                var q = p.Transform(invPen);
+                var v = _maskPenPoints[_maskPenDragging];
+                var ox = q.X / pt.Fit.Width * 100 - v.X;
+                var oy = q.Y / pt.Fit.Height * 100 - v.Y;
+                var far = Math.Abs(ox) * pt.Fit.Width / 100 + Math.Abs(oy) * pt.Fit.Height / 100 > 3;
+                _maskPenPoints[_maskPenDragging] = far ? v with { OutX = ox, OutY = oy, InX = -ox, InY = -oy } : v with { OutX = 0, OutY = 0, InX = 0, InY = 0 };
+                InvalidateVisual();
+            }
+            return;
+        }
         if (_drag is not { } d)
         {
             Cursor = HoverCursor(p, e.KeyModifiers);
@@ -550,6 +722,39 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
                     cmds.Add(new SetParam(clip.Id, "transform.positionY", Math.Round(py, 2), At(t.PositionY)));
                 }
                 label = horizontal ? "Stretch width in monitor" : "Stretch height in monitor";
+                break;
+            }
+            case Kind.PathVertex:
+            case Kind.PathIn:
+            case Kind.PathOut:
+            case Kind.PathMove:
+            {
+                if (!d.M0.TryInvert(out var invP) || _dragPoints is not { } pts0 || clip.Masks.Find(x => x.Id == d.MaskId) is not { } pm) return;
+                var q0 = d.Start.Transform(invP);
+                var q1 = p.Transform(invP);
+                var dx = (q1.X - q0.X) / fit.Width * 100;
+                var dy = (q1.Y - q0.Y) / fit.Height * 100;
+                var i = (int)d.A;
+                var pts = pts0;
+                switch (d.Kind)
+                {
+                    case Kind.PathVertex: pts = pts.SetItem(i, pts0[i] with { X = pts0[i].X + dx, Y = pts0[i].Y + dy }); break;
+                    case Kind.PathMove: pts = [.. pts0.Select(k => k with { X = k.X + dx, Y = k.Y + dy })]; break;
+                    default:
+                    {
+                        // Handles stay symmetric (smooth point) unless Alt breaks them apart.
+                        var v = pts0[i];
+                        var (hx, hy) = d.Kind == Kind.PathOut ? (v.OutX + dx, v.OutY + dy) : (v.InX + dx, v.InY + dy);
+                        var broken = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+                        pts = pts.SetItem(i, d.Kind == Kind.PathOut
+                            ? v with { OutX = hx, OutY = hy, InX = broken ? v.InX : -hx, InY = broken ? v.InY : -hy }
+                            : v with { InX = hx, InY = hy, OutX = broken ? v.OutX : -hx, OutY = broken ? v.OutY : -hy });
+                        break;
+                    }
+                }
+                cmds = [new SetMaskPoints(clip.Id, pm.Id, [.. pts.Select(Round)])];
+                label = d.Kind == Kind.PathMove ? "Move path mask" : "Edit path mask";
+                InvalidateVisual();
                 break;
             }
             case Kind.Anchor:
@@ -701,6 +906,8 @@ public sealed class MaskOverlay : Control, Avalonia.Rendering.ICustomHitTest
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_maskPen is not null) { _maskPenDragging = -1; e.Pointer.Capture(null); InvalidateVisual(); return; }
+        _dragPoints = null;
         _lastPressMoved = _moved;
         _moved = false;
         _drag = null;
