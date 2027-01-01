@@ -29,7 +29,7 @@ public sealed class MediaFixture : IDisposable
             "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-g", "15", "-c:a", "aac", "-t", "3", Ramp);
         Gen("-f", "lavfi", "-i", "color=c=black:s=320x240:r=30:d=4,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(n,60,62)'",
             "-f", "lavfi", "-i", "aevalsrc='if(between(t,2,2.1),0.8*sin(2*PI*1000*t),0)':s=48000:d=4",
-            "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-b:a", "192k", "-t", "4", Sync);
+            "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-b:a", "128k", "-t", "4", Sync); // FFmpeg 9.1 never finishes this mono beep at 192k.
         Gen("-f", "lavfi", "-i", "sine=f=330:r=44100:d=2", "-ac", "1", "-c:a", "pcm_s16le", Tone);
         Gen("-f", "lavfi", "-i", "color=c=0x3366cc:s=200x100:d=1", "-frames:v", "1", Still);
         var bytes = File.ReadAllBytes(Ramp);

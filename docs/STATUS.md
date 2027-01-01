@@ -216,7 +216,7 @@ The working project file stays `.afproj` (small JSON next to the media); `.adenv
 | Keyframes drawn on timeline clips as ◆; drag one to retime every property keyed there; easing "None (hold)" named clearly | Done | same UI test |
 | Seven title templates (lower third, big title, caption bar, quote, chapter, call to action, corner tag) with previews; double-click or drag onto the timeline | Done | same UI test, screenshot `docs/screenshots/templates.png` |
 | Five new transitions: Slide In from right/left, Zoom Dissolve, Blur Dissolve, Spin (planner + compositor zoom/rotate/blur, same in export) | Done | `Motion_transitions_render_between_the_two_shots_and_export_like_preview` |
-| 16 more original synthesized sound effects (43 in total) | Done | `SfxTests` (all sounds distinct, normalised) |
+| 15 more original synthesized sound effects (42 in total) | Done | `SfxTests` (all sounds distinct, normalised) |
 | Removing used media from the Project panel asks and removes its clips too, in one undo step; Effects panel says which clip a double-click applies to | Done | same UI test |
 | Clip speed / time remapping, corner pin (perspective "3D" by dragging corners) | Planned | next |
 
@@ -295,6 +295,18 @@ repo), **Historical** (claimed in an earlier session, no retained result file), 
 | Mask pen in the monitor (Effect Controls › Masks › "+ Path (pen)"): click = corner, click-drag = smooth point, click the first point or Enter closes, Esc cancels; editing: drag a vertex, a handle (symmetric; Alt = one side) or the centre dot (moves the whole outline); each gesture one undo step | Done | UI test `Mask_pen_draws_a_curved_path_mask_and_its_vertices_and_centre_drag_in_the_monitor`; screenshot `docs/screens19/path-mask.png`. Effect Controls shows only feather, expansion and opacity for path masks. |
 | Not in this increment | Planned | Animated outlines (per-vertex keyframes / tracked paths — comes with tracking), adding/removing vertices on an existing path, freehand brush masks, per-effect masks, track mattes, chroma/luma keying. |
 | Test run (this session) | Done | 115 engine + 40 UI tests pass. Found and fixed during the increment: the validator rejected every valid path point (null-coalescing mistake), caught by the new tests before commit. |
+
+## Verification on a second PC (2027-01-01)
+
+Run on Windows 11 with .NET SDK 10.0.405 and FFmpeg 9.1 (gyan.dev full build), both installed by `setup.ps1`.
+
+| Check | Result |
+|---|---|
+| Engine and media tests | 115 of 115 passed, after the change below |
+| Headless UI tests | 40 of 40 passed |
+| `setup.ps1 -Publish` | Release folder created; the editor opened its window and closed normally |
+| FFmpeg 9.1 | Its AAC encoder hung while creating the mono 192 kbit/s test fixture, so the fixture now uses 128 kbit/s. The export settings (stereo, 192 and 320 kbit/s) did not hang in 162 synthetic checks. See `BUILDING.md`. |
+| Not checked | Manual editing and audible playback in the release build, and `setup.ps1` prompts answered by hand |
 
 ## Later increments (all Planned)
 

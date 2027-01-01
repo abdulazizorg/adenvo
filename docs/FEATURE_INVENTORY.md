@@ -8,7 +8,7 @@ Numbers refer to the sections of the owner's master instruction.
 
 | § | Area | Status | What exists / what is missing |
 |---|---|---|---|
-| 1 | Inspection | Done | Active code is the .NET 10 + Avalonia app in `D:\Downloads\Adenvo\adenvo` (not a git repo). The Tauri/TypeScript code exists only in the read-only reference folder and is not used. |
+| 1 | Inspection | Done | Active code is the .NET 10 + Avalonia app in this repository. The Tauri/TypeScript code exists only in the read-only reference folder and is not used. |
 | 2 | References & licences | Partial | `REFERENCES.md` covers Earshot, Openverse, RealSFX, HyperFrames, Remotion, OneTake, Collage, OpusClip, Kdenlive/Shotcut/OpenShot. Not yet: Resolve/FCP/Blender/OTIO/OCIO/OpenCV/Motion Canvas/OpenCut write-ups. |
 | 3 | Desktop app | Partial | Self-contained Windows build (no Node.js), native file dialogs, autosave, recovery, offline editing. Missing: installer, file association, notifications, hardware acceleration, credential storage. |
 | 4 | Visual design | Partial | Design tokens, compact type, original icons, tooltips, 1366–2560 px layouts tested. Missing: light/system theme, UZ/RU UI, UI scale setting. |
